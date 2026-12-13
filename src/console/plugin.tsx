@@ -1,0 +1,89 @@
+import type { Accessor } from "solid-js";
+
+import { formatTime } from "../format.ts";
+import { ICONS, COLORS } from "../theme.ts";
+import { definePlugin } from "../plugins/api.ts";
+import { keepSelectionVisible } from "../plugins/keepSelectionVisible.ts";
+import type { UseLogTreeResult } from "./logs.ts";
+import { ConsolePanel, handleConsoleKey } from "./Console.tsx";
+import { SearchInput } from "../Rows.tsx";
+import { getProperties, wireConsole } from "./events.ts";
+
+export function createConsolePlugin(deps: {
+  logs: UseLogTreeResult;
+  page: Accessor<number>;
+  setStatus: (s: string) => void;
+}) {
+  const { logs } = deps;
+  return definePlugin({
+    id: "logs",
+    apiVersion: 1,
+    activate(host) {
+      const panel = host.panels.register({
+        id: "main",
+        title: "Logs",
+        icon: ICONS.list,
+        color: COLORS.yellowBright,
+        key: "l",
+        hints: ["j/k select", "z expand", "/ filter", "c clear", "f follow"],
+        capturesInput: logs.logSearchOpen,
+        range: () => ({
+          start: Math.min(logs.logScrollTop(), Math.max(0, logs.flatLogs().length - 1)),
+          end: Math.min(logs.flatLogs().length, logs.logScrollTop() + deps.page()),
+          total: logs.flatLogs().length,
+          follow: logs.followTail(),
+        }),
+        footer: () =>
+          logs.logSearchOpen() && (
+            <SearchInput value={logs.logSearchQuery()} onInput={logs.setLogSearchQuery} />
+          ),
+        view: (props) => (
+          <ConsolePanel
+            logs={logs}
+            focused={props.focused}
+            visible={props.height}
+            columns={props.columns}
+            onHoverLine={() => {}}
+            onClickLine={(id) => {
+              props.requestFocus();
+              logs.setFollowTail(false);
+              logs.setSelectedLogNodeId(id);
+            }}
+          />
+        ),
+        onKey: (key, input) =>
+          handleConsoleKey(key, input, {
+            logs,
+            page: deps.page(),
+            getProperties: (id) => getProperties(client, id),
+            copy: host.copy,
+            setStatus: deps.setStatus,
+          }),
+      });
+
+      keepSelectionVisible(
+        panel,
+        () => logs.flatLogs().length,
+        logs.selectedLogIndex,
+        deps.page,
+        logs.setLogScrollTop,
+      );
+
+      let client: Parameters<typeof getProperties>[0] = null;
+      host.onTarget((target) => {
+        client = target.client;
+        target.signal.addEventListener("abort", () => (client = null), { once: true });
+        wireConsole(target.client, {
+          onLog: (label, args, timestamp) => {
+            if (target.signal.aborted) return;
+            const time = formatTime(timestamp ?? Date.now());
+            logs.appendEntryLog(`[${time}] ${label}`, args, timestamp);
+          },
+          onTextLog: (text) => {
+            if (!target.signal.aborted) host.log(text);
+          },
+        });
+      });
+    },
+  });
+}

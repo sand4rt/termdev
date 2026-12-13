@@ -1,6 +1,6 @@
-import { HELP_TEXT, parseCli } from "./cli.ts";
+import { HELP_TEXT, parseCli } from "./cli/cli.ts";
 import { loadConfig } from "./config.ts";
-import { runTui } from "./tui.tsx";
+import { runTui } from "./App.tsx";
 
 export async function run(argv: string[]): Promise<void> {
   let opts: ReturnType<typeof parseCli>;

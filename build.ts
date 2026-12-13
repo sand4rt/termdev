@@ -5,7 +5,7 @@ import { writeFile, chmod, readFile } from "fs/promises";
 // OpenTUI relies on Bun's FFI, so the executable targets Bun.
 // Solid JSX is compiled ahead of time by the plugin, so no preload is needed at runtime.
 const binResult = await build({
-  entrypoints: ["./bin/termdev.ts"],
+  entrypoints: ["./bin/webdevtools.ts"],
   outdir: "./bin",
   target: "bun",
   format: "esm",

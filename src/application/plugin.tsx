@@ -1,0 +1,89 @@
+import { createEffect, createSignal, on, type Accessor } from "solid-js";
+import type { Client } from "chrome-remote-interface";
+
+import { ICONS, COLORS } from "../theme.ts";
+import { definePlugin } from "../plugins/api.ts";
+import { keepSelectionVisible } from "../plugins/keepSelectionVisible.ts";
+import { ApplicationPanel, handleApplicationKey } from "./Application.tsx";
+import { useApplication } from "./tree.ts";
+import { createApplicationSources, DEFAULT_EXPANDED } from "./sources.ts";
+
+export function createApplicationPlugin(deps: {
+  page: Accessor<number>;
+  setStatus: (s: string) => void;
+}) {
+  return definePlugin({
+    id: "application",
+    apiVersion: 1,
+    activate(host) {
+      const [client, setClient] = createSignal<Client | null>(null);
+      const sources = createApplicationSources(client, (id) => app.invalidate(id));
+      const app = useApplication(sources.roots, deps.page, DEFAULT_EXPANDED);
+      const reload = () => void app.invalidate();
+      const reset = () => {
+        sources.reset();
+        app.resetApp();
+      };
+
+      const panel = host.panels.register({
+        id: "main",
+        title: "Application",
+        icon: ICONS.database,
+        color: COLORS.greenBright,
+        key: "a",
+        hints: ["j/k select", "z expand", "Enter run", "x delete", "c reload"],
+        range: () => ({
+          start: Math.min(app.appScrollTop(), Math.max(0, app.flatApp().length - 1)),
+          end: Math.min(app.flatApp().length, app.appScrollTop() + deps.page()),
+          total: app.flatApp().length,
+          follow: null,
+        }),
+        view: (props) => (
+          <ApplicationPanel
+            app={app}
+            focused={props.focused}
+            visible={props.height}
+            columns={props.columns}
+            onHoverLine={() => {}}
+            onClickLine={(id) => {
+              props.requestFocus();
+              app.setSelectedAppNodeId(id);
+            }}
+          />
+        ),
+        onKey: (key, input) =>
+          handleApplicationKey(key, input, {
+            app,
+            page: deps.page(),
+            copy: host.copy,
+            reload,
+            setStatus: deps.setStatus,
+          }),
+      });
+
+      keepSelectionVisible(panel, () => app.flatApp().length, app.selectedAppIndex, deps.page, app.setAppScrollTop);
+
+      // Several sections (e.g. cookies) have no change events, so refresh whenever the tab is opened.
+      createEffect(
+        on(panel.visible, (visible) => {
+          if (visible && client()) reload();
+        }),
+      );
+
+      host.onTarget((target) => {
+        reset();
+        setClient(target.client);
+        target.signal.addEventListener(
+          "abort",
+          () => {
+            setClient(null);
+            reset();
+          },
+          { once: true },
+        );
+        sources.wire(target.client);
+        reload();
+      });
+    },
+  });
+}

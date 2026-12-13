@@ -15,7 +15,7 @@ let
       ../tsconfig.json
       ../build.ts
       ../index.ts
-      ../bin/termdev.ts
+      ../bin/webdevtools.ts
       ../src
     ];
   };
@@ -29,7 +29,7 @@ let
   };
 
   node_modules = stdenvNoCC.mkDerivation {
-    pname = "termdev-node_modules";
+    pname = "webdevtools-node_modules";
     version = (lib.importJSON ../package.json).version;
     inherit src;
     nativeBuildInputs = [ bun ];
@@ -49,7 +49,7 @@ let
   };
 in
 stdenvNoCC.mkDerivation {
-  pname = "termdev";
+  pname = "webdevtools";
   inherit (node_modules) version;
   inherit src;
 
@@ -69,11 +69,11 @@ stdenvNoCC.mkDerivation {
 
   installPhase = ''
     runHook preInstall
-    mkdir -p $out/lib/termdev $out/bin
-    cp bin/termdev.js package.json $out/lib/termdev/
-    cp -R node_modules $out/lib/termdev/
-    makeWrapper ${lib.getExe bun} $out/bin/termdev \
-      --add-flags $out/lib/termdev/termdev.js
+    mkdir -p $out/lib/webdevtools $out/bin
+    cp bin/webdevtools.js package.json $out/lib/webdevtools/
+    cp -R node_modules $out/lib/webdevtools/
+    makeWrapper ${lib.getExe bun} $out/bin/webdevtools \
+      --add-flags $out/lib/webdevtools/webdevtools.js
     runHook postInstall
   '';
 
@@ -81,7 +81,7 @@ stdenvNoCC.mkDerivation {
     description = "Terminal DevTools for Chrome DevTools Protocol (CDP)";
     homepage = "https://github.com/taotao7/termdev";
     license = lib.licenses.mit;
-    mainProgram = "termdev";
+    mainProgram = "webdevtools";
     platforms = lib.attrNames nodeModulesHashes;
   };
 }

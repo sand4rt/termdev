@@ -1,0 +1,92 @@
+import type { Client } from "chrome-remote-interface";
+import type { NetRecord } from "./body.ts";
+
+export type NetworkCallbacks = {
+  onRequest: (rid: string, patch: Partial<NetRecord>) => void;
+  onUpdate: (rid: string, patch: Partial<NetRecord>) => void;
+  onTextLog: (text: string) => void;
+};
+
+export function wireNetwork(client: Client, cb: NetworkCallbacks, opts: { webSockets: boolean }): void {
+  const Network = (client as any).Network;
+
+  Network?.requestWillBeSent?.((p: any) => {
+    const rid = String(p?.requestId ?? "");
+    if (!rid) return;
+    const req = p?.request;
+    cb.onRequest(rid, {
+      startTimestamp: p?.timestamp,
+      method: String(req?.method ?? ""),
+      url: String(req?.url ?? ""),
+      requestHeaders: (req?.headers ?? {}) as Record<string, string>,
+      postData: typeof req?.postData === "string" ? req.postData : undefined,
+      initiator: p?.initiator?.url ? String(p.initiator.url) : undefined,
+      type: p?.type ? String(p.type) : undefined,
+    });
+  });
+
+  Network?.responseReceived?.((p: any) => {
+    const rid = String(p?.requestId ?? "");
+    if (!rid) return;
+    const res = p?.response;
+    cb.onUpdate(rid, {
+      status: typeof res?.status === "number" ? res.status : undefined,
+      statusText: typeof res?.statusText === "string" ? res.statusText : undefined,
+      mimeType: typeof res?.mimeType === "string" ? res.mimeType : undefined,
+      protocol: typeof res?.protocol === "string" ? res.protocol : undefined,
+      remoteIPAddress: typeof res?.remoteIPAddress === "string" ? res.remoteIPAddress : undefined,
+      remotePort: typeof res?.remotePort === "number" ? res.remotePort : undefined,
+      fromDiskCache: Boolean(res?.fromDiskCache),
+      fromServiceWorker: Boolean(res?.fromServiceWorker),
+      responseHeaders: (res?.headers ?? {}) as Record<string, string>,
+    });
+  });
+
+  Network?.loadingFinished?.((p: any) => {
+    const rid = String(p?.requestId ?? "");
+    if (!rid) return;
+    cb.onUpdate(rid, {
+      endTimestamp: p?.timestamp,
+      encodedDataLength: typeof p?.encodedDataLength === "number" ? p.encodedDataLength : undefined,
+    });
+  });
+
+  Network?.loadingFailed?.((p: any) => {
+    const rid = String(p?.requestId ?? "");
+    if (!rid) return;
+    cb.onUpdate(rid, {
+      endTimestamp: p?.timestamp,
+      errorText: typeof p?.errorText === "string" ? p.errorText : "failed",
+      canceled: Boolean(p?.canceled),
+    });
+  });
+
+  if (opts.webSockets) {
+    Network?.webSocketFrameSent?.((p: any) => {
+      const payload = String(p?.response?.payloadData ?? "");
+      const truncated = payload.length > 200 ? payload.slice(0, 200) + "…" : payload;
+      cb.onTextLog(`ws.sent ${truncated}`.trimEnd());
+    });
+
+    Network?.webSocketFrameReceived?.((p: any) => {
+      const payload = String(p?.response?.payloadData ?? "");
+      const truncated = payload.length > 200 ? payload.slice(0, 200) + "…" : payload;
+      cb.onTextLog(`ws.recv ${truncated}`.trimEnd());
+    });
+  }
+}
+
+export async function getResponseBody(
+  client: Client | null,
+  requestId: string,
+): Promise<{ body: string; base64Encoded: boolean }> {
+  const Network = (client as any)?.Network;
+  if (!Network?.getResponseBody) {
+    throw new Error("Network.getResponseBody is not available (not attached?)");
+  }
+  const res = await Network.getResponseBody({ requestId });
+  return {
+    body: String(res?.body ?? ""),
+    base64Encoded: Boolean(res?.base64Encoded),
+  };
+}

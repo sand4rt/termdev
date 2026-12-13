@@ -1,26 +1,32 @@
 import { existsSync, readFileSync } from "fs";
 import { homedir } from "os";
-import { join } from "path";
+import { dirname, join } from "path";
 
-import type { CliOptions } from "./cli.ts";
+import type { CliOptions } from "./cli/cli.ts";
+import { resolvePluginPath } from "./plugins/load.ts";
+import { KEYBIND_NAMES, parseBinding, parseCombo, type KeybindName } from "./keybinds.ts";
 
-export type FileConfig = Partial<Pick<CliOptions, "host" | "port" | "targetQuery" | "network" | "pollMs">>;
+export type FileConfig = Partial<Pick<CliOptions, "host" | "port" | "targetQuery" | "network" | "pollMs" | "plugins">>;
 
 export type UiConfig = {
   icons: Record<string, string>;
   targetIcons: Record<string, string>;
+  siteIcons: SiteIcon[];
   colors: Record<string, string>;
   headerGradient?: string[];
   limits: Partial<Record<LimitKey, number>>;
+  keybinds: Partial<Record<KeybindName, string>>;
 };
+
+export type SiteIcon = { domains: string[]; glyph: string; color?: string; priority: number };
 
 export const LIMIT_KEYS = ["logMaxLines", "netMaxItems", "propertyLimit", "headerLimit", "bodyLineLimit"] as const;
 export type LimitKey = (typeof LIMIT_KEYS)[number];
 
 export function configPath(env: Record<string, string | undefined> = process.env): string {
-  if (env.TERMDEV_CONFIG) return env.TERMDEV_CONFIG;
+  if (env.WEBDEVTOOLS_CONFIG) return env.WEBDEVTOOLS_CONFIG;
   const base = env.XDG_CONFIG_HOME || join(homedir(), ".config");
-  return join(base, "termdev", "config.json");
+  return join(base, "webdevtools", "config.json");
 }
 
 function asObject(raw: unknown, name: string): Record<string, unknown> {
@@ -37,6 +43,30 @@ function stringMap(raw: unknown, name: string): Record<string, string> {
     if (typeof v !== "string") throw new Error(`${name}.${k} must be a string`);
   }
   return obj as Record<string, string>;
+}
+
+function siteIcons(raw: unknown): SiteIcon[] {
+  if (raw === undefined) return [];
+  if (!Array.isArray(raw)) throw new Error("siteIcons must be an array");
+  return raw.map((entry, i) => {
+    const name = `siteIcons[${i}]`;
+    const obj = asObject(entry, name);
+    const { domains, glyph, color, priority } = obj;
+    if (!Array.isArray(domains) || domains.length === 0 || domains.some((d) => typeof d !== "string")) {
+      throw new Error(`${name}.domains must be a non-empty array of strings`);
+    }
+    if (typeof glyph !== "string") throw new Error(`${name}.glyph must be a string`);
+    if (color !== undefined && color !== null && typeof color !== "string") {
+      throw new Error(`${name}.color must be a string`);
+    }
+    if (priority !== undefined && typeof priority !== "number") throw new Error(`${name}.priority must be a number`);
+    return {
+      domains: domains.map((d: string) => d.toLowerCase()),
+      glyph,
+      color: color ?? undefined,
+      priority: priority ?? 0,
+    };
+  });
 }
 
 export function parseConfig(raw: unknown): FileConfig {
@@ -63,6 +93,13 @@ export function parseConfig(raw: unknown): FileConfig {
     if (typeof obj.poll !== "number" || obj.poll < 0) throw new Error("config.poll must be a non-negative number");
     cfg.pollMs = obj.poll;
   }
+  if (obj.plugins !== undefined) {
+    const list = obj.plugins;
+    if (!Array.isArray(list) || list.some((p) => typeof p !== "string" || !p)) {
+      throw new Error("config.plugins must be an array of module paths");
+    }
+    cfg.plugins = list;
+  }
   return cfg;
 }
 
@@ -71,8 +108,10 @@ export function parseUiConfig(raw: unknown): UiConfig {
   const ui: UiConfig = {
     icons: stringMap(obj.icons, "icons"),
     targetIcons: stringMap(obj.targetIcons, "targetIcons"),
+    siteIcons: siteIcons(obj.siteIcons),
     colors: stringMap(obj.colors, "colors"),
     limits: {},
+    keybinds: {},
   };
 
   if (obj.headerGradient !== undefined) {
@@ -92,6 +131,16 @@ export function parseUiConfig(raw: unknown): UiConfig {
       }
       ui.limits[k as LimitKey] = v;
     }
+  }
+  for (const [k, v] of Object.entries(stringMap(obj.keybinds, "keybinds"))) {
+    if (!(KEYBIND_NAMES as string[]).includes(k)) throw new Error(`keybinds.${k} is not a known keybind`);
+    try {
+      if (k === "leader") parseCombo(v);
+      else parseBinding(v);
+    } catch (err) {
+      throw new Error(`keybinds.${k}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    ui.keybinds[k as KeybindName] = v;
   }
   return ui;
 }
@@ -117,7 +166,10 @@ export function loadConfig(path = configPath()): FileConfig {
   return withPath(path, () => {
     const raw = readRaw(path);
     parseUiConfig(raw);
-    return parseConfig(raw);
+    const cfg = parseConfig(raw);
+    // Relative plugin paths are relative to the config file, not to where webdevtools was started.
+    if (cfg.plugins) cfg.plugins = cfg.plugins.map((p) => resolvePluginPath(p, dirname(path)));
+    return cfg;
   });
 }
 
@@ -126,6 +178,6 @@ export function loadUiConfig(path = configPath()): UiConfig {
   try {
     return parseUiConfig(readRaw(path));
   } catch {
-    return { icons: {}, targetIcons: {}, colors: {}, limits: {} };
+    return { icons: {}, targetIcons: {}, siteIcons: [], colors: {}, limits: {}, keybinds: {} };
   }
 }

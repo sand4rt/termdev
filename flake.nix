@@ -1,5 +1,5 @@
 {
-  description = "termdev - Terminal DevTools for Chrome DevTools Protocol (CDP)";
+  description = "webdevtools - Terminal DevTools for Chrome DevTools Protocol (CDP)";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -16,13 +16,13 @@
     in
     {
       packages = forAllSystems (pkgs: rec {
-        termdev = pkgs.callPackage ./nix/package.nix { };
-        default = termdev;
+        webdevtools = pkgs.callPackage ./nix/package.nix { };
+        default = webdevtools;
       });
 
       homeManagerModules = rec {
-        termdev = import ./nix/hm-module.nix self;
-        default = termdev;
+        webdevtools = import ./nix/hm-module.nix self;
+        default = webdevtools;
       };
     };
 }
