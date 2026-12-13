@@ -57,8 +57,6 @@ test("reads a JSON value from local storage", async () => {
   await tui.see("[attached] prefs-test");
 
   tui.press("a");
-  await tui.highlight("Local storage");
-  tui.press("z");
   await tui.see('prefs = {"theme":"dark"}');
   await tui.highlight('prefs = {"theme":"dark"}');
   tui.press("z");
@@ -72,8 +70,6 @@ test("picks up local storage changes while open", async () => {
   await tui.see("[attached] live-test");
 
   tui.press("a");
-  await tui.highlight("Local storage");
-  tui.press("z");
   await tui.see("(empty)");
 
   await page.evaluate(`localStorage.setItem("cart", "3 items")`);
@@ -89,8 +85,6 @@ test("deletes a session storage item", async () => {
   await tui.see("[attached] session-test");
 
   tui.press("a");
-  await tui.highlight("Session storage");
-  tui.press("z");
   await tui.see("draft = hello");
   await tui.highlight("draft = hello");
   tui.press("x");
@@ -106,8 +100,6 @@ test("inspects and deletes a cookie", async () => {
   await tui.see("[attached] cookie-test");
 
   tui.press("a");
-  await tui.highlight("Cookies");
-  tui.press("z");
   await tui.see("e2e_sid = abc123");
   await tui.highlight("e2e_sid = abc123");
   tui.press("z");

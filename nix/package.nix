@@ -22,7 +22,7 @@ let
 
   # OpenTUI ships platform-specific native packages, so the hash differs per system.
   nodeModulesHashes = {
-    aarch64-linux = "sha256-/EbWNVinBt984/F4W+4SMmP1xSlJnIPnUQ/RfJr3yjo=";
+    aarch64-linux = "sha256-AwRTvnNl6yq/C9UyxxTypGGOzJS2kjT4L8Zj3LEDOgg=";
     x86_64-linux = lib.fakeHash;
     aarch64-darwin = lib.fakeHash;
     x86_64-darwin = lib.fakeHash;
