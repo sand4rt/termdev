@@ -70,6 +70,20 @@ termdev reads defaults from `$XDG_CONFIG_HOME/termdev/config.json` (you can set 
 { "host": "127.0.0.1", "port": 9222, "target": "example.com", "network": false, "poll": 2000 }
 ```
 
+The look and data limits can be overridden too (every key is optional):
+
+```json
+{
+  "icons": { "logo": ">", "connected": "●", "disconnected": "○" },
+  "targetIcons": { "page": "P", "service_worker": "S" },
+  "colors": { "green": "#a6e3a1", "gray": "#6c7086" },
+  "headerGradient": ["#89b4fa", "#cba6f7"],
+  "limits": { "logMaxLines": 5000, "netMaxItems": 1500, "propertyLimit": 80, "headerLimit": 120, "bodyLineLimit": 300 }
+}
+```
+
+Icon and color names are listed in `src/utils/constants.ts`. In Home Manager they are `programs.termdev.icons`, `targetIcons`, `colors`, `headerGradient` and `limits.*`.
+
 ## Build
 
 This project uses Bun's bundler (with the OpenTUI Solid plugin) to create a single executable file:

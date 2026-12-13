@@ -1,3 +1,8 @@
+import { loadUiConfig } from "../config.ts";
+
+// User overrides from config.json (icons, colors, limits, ...)
+const ui = loadUiConfig();
+
 // Layout constants
 export const HEADER_HEIGHT = 1;
 export const FOOTER_HEIGHT = 1;
@@ -5,14 +10,14 @@ export const MIN_ROWS = 12;
 export const TARGET_LINES_PER_ITEM = 2;
 
 // Data limits
-export const LOG_MAX_LINES = 5000;
-export const NET_MAX_ITEMS = 1500;
-export const PROPERTY_LIMIT = 80;
-export const HEADER_LIMIT = 120;
-export const BODY_LINE_LIMIT = 300;
+export const LOG_MAX_LINES = ui.limits.logMaxLines ?? 5000;
+export const NET_MAX_ITEMS = ui.limits.netMaxItems ?? 1500;
+export const PROPERTY_LIMIT = ui.limits.propertyLimit ?? 80;
+export const HEADER_LIMIT = ui.limits.headerLimit ?? 120;
+export const BODY_LINE_LIMIT = ui.limits.bodyLineLimit ?? 300;
 
 // Nerd Font Icons (requires a Nerd Font patched terminal font)
-export const ICONS = {
+const DEFAULT_ICONS = {
   // UI Elements
   logo: "\ueb8e", // nf-cod-terminal
   connected: "\uea71", // nf-cod-circle_filled
@@ -45,6 +50,8 @@ export const ICONS = {
   info: "\uea74", // nf-cod-info
 } as const;
 
+export const ICONS = { ...DEFAULT_ICONS, ...ui.icons } as Record<keyof typeof DEFAULT_ICONS, string>;
+
 // Target type icons mapping
 export const TARGET_ICONS: Record<string, string> = {
   page: ICONS.page,
@@ -55,10 +62,11 @@ export const TARGET_ICONS: Record<string, string> = {
   worker: ICONS.worker,
   shared_worker: ICONS.link,
   other: ICONS.plug,
+  ...ui.targetIcons,
 };
 
 // Terminal-like named colors
-export const COLORS = {
+const DEFAULT_COLORS = {
   black: "#000000",
   red: "#ef4444",
   green: "#22c55e",
@@ -74,5 +82,7 @@ export const COLORS = {
   magentaBright: "#f0abfc",
 } as const;
 
+export const COLORS = { ...DEFAULT_COLORS, ...ui.colors } as Record<keyof typeof DEFAULT_COLORS, string>;
+
 // Color palettes
-export const HEADER_GRADIENT_COLORS = ["#00D9FF", "#00FF94", "#FFE600"] as const;
+export const HEADER_GRADIENT_COLORS: readonly string[] = ui.headerGradient ?? ["#00D9FF", "#00FF94", "#FFE600"];
