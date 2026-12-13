@@ -41,6 +41,35 @@ npm install -g @taotao7/termdev
 bun install
 ```
 
+### Nix / Home Manager
+
+```nix
+# flake.nix
+inputs.termdev.url = "github:taotao7/termdev";
+
+# home-manager config
+imports = [ inputs.termdev.homeManagerModules.default ];
+
+programs.termdev = {
+  enable = true;
+  host = "127.0.0.1";
+  port = 9222;
+  target = "localhost:3000"; # optional auto-attach
+  network = false;
+  poll = 2000;               # ms, 0 disables
+};
+```
+
+This writes `~/.config/termdev/config.json`. You can also run it directly with `nix run github:taotao7/termdev`.
+
+## Config file
+
+termdev reads defaults from `$XDG_CONFIG_HOME/termdev/config.json` (you can set a different path with `$TERMDEV_CONFIG`). CLI flags override it.
+
+```json
+{ "host": "127.0.0.1", "port": 9222, "target": "example.com", "network": false, "poll": 2000 }
+```
+
 ## Build
 
 This project uses Bun's bundler (with the OpenTUI Solid plugin) to create a single executable file:

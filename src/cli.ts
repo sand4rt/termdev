@@ -23,6 +23,11 @@ Options:
   --poll <ms>           Auto refresh targets every N ms (default: 2000, 0 disables)
   --help, -h            Show help
 
+Config file:
+  Defaults are read from $XDG_CONFIG_HOME/termdev/config.json
+  (override the path with $TERMDEV_CONFIG). CLI flags take precedence.
+  Keys: host, port, target, network, poll
+
 Chrome launch example:
   # macOS
   open -na "Google Chrome" --args --remote-debugging-port=9222 --user-data-dir=/tmp/chrome-cdp
@@ -31,13 +36,14 @@ Chrome launch example:
   chrome --remote-debugging-port=9222 --user-data-dir=/tmp/chrome-cdp
 `;
 
-export function parseCli(argv: string[]): CliOptions {
+export function parseCli(argv: string[], defaults: Partial<CliOptions> = {}): CliOptions {
   const opts: CliOptions = {
     host: "127.0.0.1",
     port: 9222,
     network: false,
     pollMs: 2000,
     help: false,
+    ...defaults,
   };
 
   const args = [...argv];

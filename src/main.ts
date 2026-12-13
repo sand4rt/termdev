@@ -1,10 +1,11 @@
 import { HELP_TEXT, parseCli } from "./cli.ts";
+import { loadConfig } from "./config.ts";
 import { runTui } from "./tui.tsx";
 
 export async function run(argv: string[]): Promise<void> {
   let opts: ReturnType<typeof parseCli>;
   try {
-    opts = parseCli(argv);
+    opts = parseCli(argv, loadConfig());
   } catch (err) {
     console.error(String(err));
     console.log(HELP_TEXT);
