@@ -1,7 +1,7 @@
-import React, { useMemo } from "react";
-import { Box, Text } from "ink";
+import { For, Show, createMemo } from "solid-js";
+import { TextAttributes } from "@opentui/core";
 import type { CdpTarget } from "../types.ts";
-import { ICONS, TARGET_ICONS, TARGET_LINES_PER_ITEM } from "../utils/constants.ts";
+import { ICONS, COLORS, TARGET_ICONS, TARGET_LINES_PER_ITEM } from "../utils/constants.ts";
 import { truncate } from "../utils/tree.ts";
 
 type TargetListProps = {
@@ -23,138 +23,106 @@ function getTargetColor(
   selected: boolean,
   attached: boolean,
 ): string | undefined {
-  if (attached) return "green";
-  if (selected) return "cyan";
+  if (attached) return COLORS.green;
+  if (selected) return COLORS.cyan;
   switch (type) {
     case "page":
-      return "white";
+      return COLORS.white;
     case "service_worker":
-      return "yellow";
+      return COLORS.yellow;
     case "background_page":
-      return "magenta";
+      return COLORS.magenta;
     case "iframe":
-      return "blue";
+      return COLORS.blue;
     default:
       return undefined;
   }
 }
 
-export function TargetList({
-  targets,
-  selectedIndex,
-  attachedIndex,
-  focused,
-  panelInnerHeight,
-  columns,
-  targetScrollTop,
-}: TargetListProps) {
-  const visibleTargetItems = Math.max(
-    1,
-    Math.floor((panelInnerHeight - 1) / TARGET_LINES_PER_ITEM),
-  );
+export function TargetList(props: TargetListProps) {
+  const visibleTargetItems = () =>
+    Math.max(1, Math.floor((props.panelInnerHeight - 1) / TARGET_LINES_PER_ITEM));
 
-  const targetsViewport = useMemo(() => {
-    if (!targets.length)
-      return [] as Array<{
-        key: string;
-        lines: [string, string];
-        selected: boolean;
-        attached: boolean;
-        type: string;
-        icon: string;
-        color: string | undefined;
-      }>;
-    const slice = targets.slice(
-      targetScrollTop,
-      targetScrollTop + visibleTargetItems,
-    );
+  const targetsViewport = createMemo(() => {
+    const top = props.targetScrollTop;
+    const slice = props.targets.slice(top, top + visibleTargetItems());
+    const maxWidth = Math.max(10, Math.floor(props.columns * 0.33) - 6);
     return slice.map((t, offset) => {
-      const idx = targetScrollTop + offset;
-      const selected = idx === selectedIndex;
-      const attached = idx === attachedIndex;
+      const idx = top + offset;
+      const selected = idx === props.selectedIndex;
+      const attached = idx === props.attachedIndex;
 
       const title = (t.title ?? "").trim() || "(no title)";
       const url = (t.url ?? "").trim();
       const type = (t.type ?? "").trim();
       const icon = getTargetIcon(type);
-      const color = getTargetColor(type, selected, attached);
 
       const statusIcon = attached ? "●" : selected ? "◦" : " ";
-      const line1Prefix = `${icon} ${statusIcon} ${String(idx).padStart(2, " ")}`;
-      const line1 = `${line1Prefix} ${title}`;
-      const meta = [type ? `${type}` : "", url].filter(Boolean).join(" · ");
+      const line1 = `${icon} ${statusIcon} ${String(idx).padStart(2, " ")} ${title}`;
+      const meta = [type, url].filter(Boolean).join(" · ");
       const line2 = `      ${meta}`;
 
-      const maxWidth = Math.max(10, Math.floor(columns * 0.33) - 6);
       return {
-        key: t.id,
-        lines: [truncate(line1, maxWidth), truncate(line2, maxWidth)] as [
-          string,
-          string,
-        ],
+        lines: [truncate(line1, maxWidth), truncate(line2, maxWidth)] as const,
         selected,
         attached,
-        type,
-        icon,
-        color,
+        color: getTargetColor(type, selected, attached),
       };
     });
-  }, [
-    targets,
-    targetScrollTop,
-    visibleTargetItems,
-    selectedIndex,
-    attachedIndex,
-    columns,
-  ]);
+  });
 
   return (
-    <Box
+    <box
       flexDirection="column"
       width="33%"
-      borderStyle="round"
-      borderColor={focused ? "green" : "gray"}
+      border
+      borderStyle="rounded"
+      borderColor={props.focused ? COLORS.green : COLORS.gray}
       paddingX={1}
-      paddingY={0}
       marginRight={1}
     >
-      <Text bold color={focused ? "cyan" : undefined}>
-        {ICONS.list} Targets{focused ? ` ${ICONS.star}` : ""}{" "}
-        <Text dimColor>(↑↓ Enter)</Text>
-      </Text>
-      {targets.length === 0 ? (
-        <Text dimColor>
-          (no targets)
-          {"\nPress r to refresh"}
-        </Text>
-      ) : (
-        <Box flexDirection="column">
-          {targetsViewport.map((item) => (
-            <Box key={item.key} flexDirection="column">
-              <Text
-                color={item.color as any}
-                bold={item.selected}
-                inverse={item.selected}
+      <text wrapMode="none" attributes={TextAttributes.BOLD} fg={props.focused ? COLORS.cyan : undefined}>
+        {ICONS.list} Targets{props.focused ? ` ${ICONS.star}` : ""}{" "}
+        <span style={{ fg: COLORS.gray, attributes: TextAttributes.NONE }}>(↑↓ Enter)</span>
+      </text>
+      <Show
+        when={props.targets.length > 0}
+        fallback={
+          <text fg={COLORS.gray}>
+            {"(no targets)\nPress r to refresh"}
+          </text>
+        }
+      >
+        <For each={targetsViewport()}>
+          {(item) => (
+            <>
+              <text
+                wrapMode="none"
+                fg={item.color}
+                attributes={
+                  item.selected ? TextAttributes.BOLD | TextAttributes.INVERSE : TextAttributes.NONE
+                }
               >
                 {item.lines[0]}
-              </Text>
-              <Text dimColor color={item.attached ? "green" : undefined}>
+              </text>
+              <text
+                wrapMode="none"
+                fg={item.attached ? COLORS.green : undefined}
+                attributes={TextAttributes.DIM}
+              >
                 {item.lines[1]}
-              </Text>
-            </Box>
-          ))}
-          {targets.length > visibleTargetItems ? (
-            <Text dimColor>
-              {ICONS.bullet} {targetScrollTop + 1}-
-              {Math.min(
-                targetScrollTop + visibleTargetItems,
-                targets.length,
-              )}
-              /{targets.length}
-            </Text>
-          ) : null}
-        </Box>
-      )}
-    </Box>
+              </text>
+            </>
+          )}
+        </For>
+        <Show when={props.targets.length > visibleTargetItems()}>
+          <text wrapMode="none" fg={COLORS.gray}>
+            {ICONS.bullet} {props.targetScrollTop + 1}-
+            {Math.min(props.targetScrollTop + visibleTargetItems(), props.targets.length)}/
+            {props.targets.length}
+          </text>
+        </Show>
+      </Show>
+    </box>
   );
 }

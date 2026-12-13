@@ -1,7 +1,5 @@
-import { useCallback } from "react";
-
 export function useClipboard() {
-  const copyToClipboard = useCallback(async (text: string): Promise<boolean> => {
+  const copyToClipboard = async (text: string): Promise<boolean> => {
     const trimmed = text.replace(/\s+$/g, "") + "\n";
     try {
       const { spawn } = await import("child_process");
@@ -52,7 +50,7 @@ export function useClipboard() {
       // ignore
     }
     return false;
-  }, []);
+  };
 
   return { copyToClipboard };
 }

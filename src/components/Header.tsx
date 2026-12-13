@@ -1,8 +1,8 @@
-import React from "react";
-import { Box, Text } from "ink";
-import gradient from "gradient-string";
-import { ICONS, HEADER_GRADIENT_COLORS } from "../utils/constants.ts";
+import { Show } from "solid-js";
+import { TextAttributes } from "@opentui/core";
+import { ICONS, COLORS, HEADER_GRADIENT_COLORS } from "../utils/constants.ts";
 import { truncate } from "../utils/tree.ts";
+import { GradientText } from "./GradientText.tsx";
 
 type HeaderProps = {
   host: string;
@@ -13,46 +13,34 @@ type HeaderProps = {
   columns: number;
 };
 
-const headerGradient = gradient([...HEADER_GRADIENT_COLORS]);
-
-export function Header({
-  host,
-  port,
-  connected,
-  targetsCount,
-  attachedTitle,
-  columns,
-}: HeaderProps) {
-  const headerTitle = headerGradient(`${ICONS.logo} TermDev`);
+export function Header(props: HeaderProps) {
+  const statusColor = () => (props.connected ? COLORS.green : COLORS.yellow);
+  const sep = () => <span style={{ fg: COLORS.gray }}> │ </span>;
 
   return (
-    <Box height={1}>
-      <Text>{headerTitle}</Text>
-      <Text dimColor> │ </Text>
-      <Text color={connected ? "green" : "yellow"}>
-        {connected ? ICONS.connected : ICONS.disconnected}
-      </Text>
-      <Text color={connected ? "green" : "yellow"}>
-        {connected ? " connected" : " waiting"}
-      </Text>
-      <Text dimColor> │ </Text>
-      <Text dimColor>
-        {host}:{port}
-      </Text>
-      <Text dimColor> │ </Text>
-      <Text color="cyan">{ICONS.list} </Text>
-      <Text color="cyanBright" bold>
-        {targetsCount}
-      </Text>
-      {attachedTitle ? (
-        <>
-          <Text dimColor> │ </Text>
-          <Text color="green">{ICONS.plug} </Text>
-          <Text color="green">
-            {truncate(attachedTitle, Math.max(10, columns - 65))}
-          </Text>
-        </>
-      ) : null}
-    </Box>
+    <box height={1} flexShrink={0}>
+      <text wrapMode="none">
+        <GradientText text={`${ICONS.logo} TermDev`} colors={HEADER_GRADIENT_COLORS} />
+        {sep()}
+        <span style={{ fg: statusColor() }}>
+          {props.connected ? `${ICONS.connected} connected` : `${ICONS.disconnected} waiting`}
+        </span>
+        {sep()}
+        <span style={{ fg: COLORS.gray }}>
+          {props.host}:{props.port}
+        </span>
+        {sep()}
+        <span style={{ fg: COLORS.cyan }}>{ICONS.list} </span>
+        <span style={{ fg: COLORS.cyanBright, attributes: TextAttributes.BOLD }}>
+          {props.targetsCount}
+        </span>
+        <Show when={props.attachedTitle}>
+          {sep()}
+          <span style={{ fg: COLORS.green }}>
+            {ICONS.plug} {truncate(props.attachedTitle ?? "", Math.max(10, props.columns - 65))}
+          </span>
+        </Show>
+      </text>
+    </box>
   );
 }

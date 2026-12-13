@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState, useCallback } from "react";
-import { Box, render, useApp, useInput, useStdout } from "ink";
+import { createSignal, createMemo, createEffect, on } from "solid-js";
+import { createCliRenderer, type KeyEvent } from "@opentui/core";
+import { render, useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid";
 
 import type { CliOptions } from "./cli.ts";
 import { formatTime } from "./format.ts";
@@ -10,7 +11,6 @@ import { useLogTree } from "./hooks/useLogTree.ts";
 import { useNetTree } from "./hooks/useNetTree.ts";
 import { useClipboard } from "./hooks/useClipboard.ts";
 
-import { LogoScreen } from "./components/LogoScreen.tsx";
 import { Header } from "./components/Header.tsx";
 import { Footer } from "./components/Footer.tsx";
 import { TargetList } from "./components/TargetList.tsx";
@@ -39,40 +39,33 @@ type AppProps = {
 type Focus = "targets" | "right";
 type RightTab = "logs" | "network";
 
-function useTerminalSizeFallback(): { rows: number; columns: number } {
-  const { stdout } = useStdout();
-  const rows = (stdout as { rows?: number })?.rows;
-  const columns = (stdout as { columns?: number })?.columns;
-  return {
-    rows: typeof rows === "number" && rows > 0 ? rows : 30,
-    columns: typeof columns === "number" && columns > 0 ? columns : 100,
-  };
+/** Maps an OpenTUI key event to the printable character (or key name for ctrl/meta combos). */
+function keyInput(key: KeyEvent): string {
+  if (key.ctrl || key.meta) return key.name;
+  return key.sequence.length === 1 ? key.sequence : key.name;
 }
 
-function App({ opts }: AppProps) {
-  const { exit } = useApp();
-  const { rows, columns } = useTerminalSizeFallback();
-  const safeRows = Math.max(MIN_ROWS, rows);
+export function App(props: AppProps) {
+  const opts = props.opts;
+  const renderer = useRenderer();
+  const dimensions = useTerminalDimensions();
+  const columns = () => dimensions().width || 100;
+  const safeRows = () => Math.max(MIN_ROWS, dimensions().height || 30);
 
-  const [showLogo, setShowLogo] = useState(true);
-  const [focus, setFocus] = useState<Focus>("targets");
-  const [rightTab, setRightTab] = useState<RightTab>("logs");
-  const [evalOpen, setEvalOpen] = useState(false);
-  const [evalText, setEvalText] = useState("");
-  const [targetScrollTop, setTargetScrollTop] = useState(0);
+  const [focus, setFocus] = createSignal<Focus>("targets");
+  const [rightTab, setRightTab] = createSignal<RightTab>("logs");
+  const [evalOpen, setEvalOpen] = createSignal(false);
+  const [evalText, setEvalText] = createSignal("");
+  const [targetScrollTop, setTargetScrollTop] = createSignal(0);
 
-  const isAttachingRef = useRef(false);
+  let isAttaching = false;
 
-  const mainHeight = Math.max(1, safeRows - HEADER_HEIGHT - FOOTER_HEIGHT);
-  const panelInnerHeight = Math.max(3, mainHeight - 2);
-  const rightReserved = evalOpen ? 2 : 1;
-  const visibleLogLines = Math.max(3, panelInnerHeight - 1 - rightReserved);
-  const visibleTargetItems = Math.max(
-    1,
-    Math.floor((panelInnerHeight - 1) / TARGET_LINES_PER_ITEM),
-  );
+  const mainHeight = () => Math.max(1, safeRows() - HEADER_HEIGHT - FOOTER_HEIGHT);
+  const panelInnerHeight = () => Math.max(3, mainHeight() - 2);
+  const visibleLogLines = () => Math.max(3, panelInnerHeight() - 1 - (evalOpen() ? 2 : 1));
+  const visibleTargetItems = () =>
+    Math.max(1, Math.floor((panelInnerHeight() - 1) / TARGET_LINES_PER_ITEM));
 
-  const logTreeHook = useLogTree(visibleLogLines);
   const {
     flatLogs,
     selectedLogNodeId,
@@ -92,9 +85,8 @@ function App({ opts }: AppProps) {
     toggleExpandSelected,
     collapseSelectedRegion,
     logTree,
-  } = logTreeHook;
+  } = useLogTree(visibleLogLines);
 
-  const netTreeHook = useNetTree(visibleLogLines);
   const {
     flatNet,
     selectedNetNodeId,
@@ -115,17 +107,10 @@ function App({ opts }: AppProps) {
     toggleNetExpandSelected,
     collapseNetSelectedRegion,
     netTree,
-  } = netTreeHook;
+  } = useNetTree(visibleLogLines);
 
   const { copyToClipboard } = useClipboard();
 
-  const targetsHook = useTargets(
-    opts.host,
-    opts.port,
-    opts.pollMs,
-    opts.targetQuery,
-    appendTextLog,
-  );
   const {
     targets,
     selectedIndex,
@@ -137,9 +122,9 @@ function App({ opts }: AppProps) {
     host,
     refreshTargets,
     getAutoAttachTarget,
-  } = targetsHook;
+  } = useTargets(opts.host, opts.port, opts.pollMs, opts.targetQuery, appendTextLog);
 
-  const cdpCallbacks = useMemo<CdpClientCallbacks>(() => ({
+  const cdpCallbacks: CdpClientCallbacks = {
     onLog: (label, args, timestamp) => {
       const time = formatTime(timestamp ?? Date.now());
       appendEntryLog(`[${time}] ${label}`, args, timestamp);
@@ -172,23 +157,22 @@ function App({ opts }: AppProps) {
       setStatus("disconnected (press r to refresh targets)");
       setAttachedIndex(null);
     },
-  }), [appendEntryLog, appendTextLog, upsertNet, ensureNetRequestNode, updateNetNodeLabel, setStatus, setAttachedIndex]);
+  };
 
-  const cdpClientHook = useCdpClient(cdpCallbacks, { network: opts.network });
-  const {
-    attach,
-    detach,
-    evaluate,
-    getProperties,
-    getResponseBody,
-    ping,
-  } = cdpClientHook;
+  const { attach, detach, evaluate, getProperties, getResponseBody, ping } = useCdpClient(
+    cdpCallbacks,
+    { network: opts.network },
+  );
 
-  const attachByIndex = useCallback(async (index: number) => {
-    if (isAttachingRef.current) return;
-    isAttachingRef.current = true;
+  const exit = () => {
+    void detach().finally(() => renderer.destroy());
+  };
+
+  const attachByIndex = async (index: number) => {
+    if (isAttaching) return;
+    isAttaching = true;
     try {
-      const t = targets[index];
+      const t = targets()[index];
       if (!t) {
         setStatus("invalid selection");
         return;
@@ -197,7 +181,7 @@ function App({ opts }: AppProps) {
       const title = (t.title ?? "").trim() || "(no title)";
       setStatus(`attaching: ${title}`);
 
-      const success = await attach(t, host, opts.port);
+      const success = await attach(t, host(), opts.port);
       if (!success) {
         setStatus(`attach failed: ${title}`);
         return;
@@ -205,22 +189,22 @@ function App({ opts }: AppProps) {
 
       setAttachedIndex(index);
       appendTextLog(`[attached] ${title}`);
-      setStatus(`attached: ${title}  |  ${host}:${opts.port}`);
+      setStatus(`attached: ${title}  |  ${host()}:${opts.port}`);
       setFocus("right");
       setRightTab("logs");
     } finally {
-      isAttachingRef.current = false;
+      isAttaching = false;
     }
-  }, [targets, host, opts.port, attach, setStatus, setAttachedIndex, appendTextLog]);
+  };
 
-  const handleDetach = useCallback(async () => {
+  const handleDetach = async () => {
     await detach();
     setAttachedIndex(null);
-    setStatus(`detached  |  ${host}:${opts.port}`);
-  }, [detach, setAttachedIndex, setStatus, host, opts.port]);
+    setStatus(`detached  |  ${host()}:${opts.port}`);
+  };
 
-  const submitEval = useCallback(async () => {
-    const expr = evalText.trim();
+  const submitEval = async () => {
+    const expr = evalText().trim();
     setEvalText("");
     setEvalOpen(false);
 
@@ -246,135 +230,93 @@ function App({ opts }: AppProps) {
     if (result.result) {
       appendEntryLog(`eval =>`, [result.result], Date.now());
     }
-  }, [evalText, evaluate, appendTextLog, appendEntryLog]);
+  };
 
-  useEffect(() => {
-    if (!opts.targetQuery) return;
-    if (!targets.length) return;
-    const picked = getAutoAttachTarget();
-    if (picked) {
-      setSelectedIndex(picked.index);
-      void attachByIndex(picked.index);
-    } else {
-      appendTextLog(`[auto-attach] no match for: ${opts.targetQuery}`);
+  createEffect(
+    on(
+      () => targets().length > 0,
+      (hasTargets) => {
+        if (!opts.targetQuery || !hasTargets) return;
+        const picked = getAutoAttachTarget();
+        if (picked) {
+          setSelectedIndex(picked.index);
+          void attachByIndex(picked.index);
+        } else {
+          appendTextLog(`[auto-attach] no match for: ${opts.targetQuery}`);
+        }
+      },
+    ),
+  );
+
+  createEffect(
+    on([selectedIndex, () => targets().length, visibleTargetItems], ([sel, len, visible]) => {
+      setTargetScrollTop((top) => {
+        const curTop = clamp(top, 0, Math.max(0, len - visible));
+        if (sel < curTop) return sel;
+        if (sel >= curTop + visible) return sel - visible + 1;
+        return curTop;
+      });
+    }),
+  );
+
+  const keepSelectionVisible = (
+    tab: RightTab,
+    flatLen: () => number,
+    selIdx: () => number,
+    setTop: (fn: (top: number) => number) => void,
+  ) => {
+    createEffect(
+      on([focus, rightTab, selIdx, flatLen, visibleLogLines], ([f, t, sel, len, visible]) => {
+        if (f !== "right" || t !== tab) return;
+        if (!len || sel < 0) return;
+        setTop((top) => {
+          let nextTop = clamp(top, 0, Math.max(0, len - visible));
+          if (sel < nextTop) nextTop = sel;
+          if (sel >= nextTop + visible) nextTop = sel - visible + 1;
+          return nextTop;
+        });
+      }),
+    );
+  };
+
+  keepSelectionVisible("logs", () => flatLogs().length, selectedLogIndex, setLogScrollTop);
+  keepSelectionVisible("network", () => flatNet().length, selectedNetIndex, setNetScrollTop);
+
+  useKeyboard((key) => {
+    const input = keyInput(key);
+
+    if (key.ctrl && input === "c") {
+      exit();
+      return;
     }
-  }, [targets.length > 0]);
 
-  useEffect(() => {
-    return () => {
-      void handleDetach();
-    };
-  }, []);
-
-  useEffect(() => {
-    setTargetScrollTop((top) => {
-      const maxTop = Math.max(0, targets.length - visibleTargetItems);
-      const curTop = clamp(top, 0, maxTop);
-      if (selectedIndex < curTop) return selectedIndex;
-      if (selectedIndex >= curTop + visibleTargetItems)
-        return selectedIndex - visibleTargetItems + 1;
-      return curTop;
-    });
-  }, [selectedIndex, targets.length, visibleTargetItems]);
-
-  useEffect(() => {
-    if (focus !== "right" || rightTab !== "logs") return;
-    if (!flatLogs.length) return;
-    if (selectedLogIndex < 0) return;
-
-    setLogScrollTop((top) => {
-      const maxTop = Math.max(0, flatLogs.length - visibleLogLines);
-      let nextTop = clamp(top, 0, maxTop);
-      if (selectedLogIndex < nextTop) nextTop = selectedLogIndex;
-      if (selectedLogIndex >= nextTop + visibleLogLines)
-        nextTop = selectedLogIndex - visibleLogLines + 1;
-      return nextTop;
-    });
-  }, [focus, rightTab, selectedLogIndex, flatLogs.length, visibleLogLines, setLogScrollTop]);
-
-  useEffect(() => {
-    if (focus !== "right" || rightTab !== "network") return;
-    if (!flatNet.length) return;
-    if (selectedNetIndex < 0) return;
-
-    setNetScrollTop((top) => {
-      const maxTop = Math.max(0, flatNet.length - visibleLogLines);
-      let nextTop = clamp(top, 0, maxTop);
-      if (selectedNetIndex < nextTop) nextTop = selectedNetIndex;
-      if (selectedNetIndex >= nextTop + visibleLogLines)
-        nextTop = selectedNetIndex - visibleLogLines + 1;
-      return nextTop;
-    });
-  }, [focus, rightTab, selectedNetIndex, flatNet.length, visibleLogLines, setNetScrollTop]);
-
-  useInput((input, key) => {
-    if (evalOpen) {
-      if (key.escape) {
+    if (evalOpen()) {
+      if (key.name === "escape") {
         setEvalOpen(false);
         setEvalText("");
-        return;
-      }
-      if (key.return) {
+      } else if (key.name === "return") {
         void submitEval();
-        return;
-      }
-      if (key.ctrl && input === "c") {
-        exit();
-        return;
       }
       return;
     }
 
-    if (netSearchOpen) {
-      if (key.escape) {
-        setNetSearchOpen(false);
-        return;
-      }
-      if (key.return) {
-        setNetSearchOpen(false);
-        return;
-      }
-      if (key.ctrl && input === "u") {
-        setNetSearchQuery("");
-        return;
-      }
-      if (key.ctrl && input === "c") {
-        exit();
-        return;
+    if (netSearchOpen() || logSearchOpen()) {
+      const setOpen = netSearchOpen() ? setNetSearchOpen : setLogSearchOpen;
+      const setQuery = netSearchOpen() ? setNetSearchQuery : setLogSearchQuery;
+      if (key.name === "escape" || key.name === "return") {
+        setOpen(false);
+      } else if (key.ctrl && input === "u") {
+        setQuery("");
       }
       return;
     }
 
-    if (logSearchOpen) {
-      if (key.escape) {
-        setLogSearchOpen(false);
-        return;
-      }
-      if (key.return) {
-        setLogSearchOpen(false);
-        return;
-      }
-      if (key.ctrl && input === "u") {
-        setLogSearchQuery("");
-        return;
-      }
-      if (key.ctrl && input === "c") {
-        exit();
-        return;
-      }
-      return;
-    }
-
-    if (key.tab) {
+    if (key.name === "tab") {
       setFocus((f) => (f === "targets" ? "right" : "targets"));
       return;
     }
 
-    if (input === "q" || key.escape) {
-      exit();
-      return;
-    }
-    if (key.ctrl && input === "c") {
+    if (input === "q" || key.name === "escape") {
       exit();
       return;
     }
@@ -387,24 +329,25 @@ function App({ opts }: AppProps) {
     if (input === ":") {
       setEvalOpen(true);
       setEvalText("");
+      key.preventDefault();
       return;
     }
 
-    if (focus === "targets") {
-      if (key.upArrow || input === "k") {
-        setSelectedIndex((i) =>
-          clamp(i - 1, 0, Math.max(0, targets.length - 1)),
-        );
+    const up = key.name === "up" || input === "k";
+    const down = key.name === "down" || input === "j";
+
+    if (focus() === "targets") {
+      const max = Math.max(0, targets().length - 1);
+      if (up) {
+        setSelectedIndex((i) => clamp(i - 1, 0, max));
         return;
       }
-      if (key.downArrow || input === "j") {
-        setSelectedIndex((i) =>
-          clamp(i + 1, 0, Math.max(0, targets.length - 1)),
-        );
+      if (down) {
+        setSelectedIndex((i) => clamp(i + 1, 0, max));
         return;
       }
-      if (key.return) {
-        void attachByIndex(selectedIndex);
+      if (key.name === "return") {
+        void attachByIndex(selectedIndex());
         return;
       }
     } else {
@@ -421,68 +364,43 @@ function App({ opts }: AppProps) {
         return;
       }
 
-      const activeFlat = rightTab === "logs" ? flatLogs : flatNet;
-      const activeIndex =
-        rightTab === "logs" ? selectedLogIndex : selectedNetIndex;
-      const setActiveSelected = (id: string | null) => {
-        if (rightTab === "logs") setSelectedLogNodeId(id);
-        else setSelectedNetNodeId(id);
-      };
-      const setActiveFollow = (v: boolean) => {
-        if (rightTab === "logs") setFollowTail(v);
-        else setFollowNetTail(v);
+      const isLogs = rightTab() === "logs";
+      const activeFlat = isLogs ? flatLogs() : flatNet();
+      const activeIndex = isLogs ? selectedLogIndex() : selectedNetIndex();
+      const setActiveSelected = isLogs ? setSelectedLogNodeId : setSelectedNetNodeId;
+      const setActiveFollow = isLogs ? setFollowTail : setFollowNetTail;
+
+      const moveTo = (idx: number) => {
+        const nextIdx = clamp(idx, 0, activeFlat.length - 1);
+        setActiveFollow(nextIdx === activeFlat.length - 1 && idx > activeIndex);
+        setActiveSelected(activeFlat[nextIdx]?.nodeId ?? null);
       };
 
-      if (key.upArrow || input === "k") {
-        if (!activeFlat.length) return;
-        setActiveFollow(false);
-        const nextIdx = clamp(activeIndex - 1, 0, activeFlat.length - 1);
-        setActiveSelected(activeFlat[nextIdx]?.nodeId ?? null);
+      if (up) {
+        if (activeFlat.length) moveTo(activeIndex - 1);
         return;
       }
-      if (key.downArrow || input === "j") {
-        if (!activeFlat.length) return;
-        const nextIdx = clamp(activeIndex + 1, 0, activeFlat.length - 1);
-        setActiveSelected(activeFlat[nextIdx]?.nodeId ?? null);
-        if (nextIdx === activeFlat.length - 1) setActiveFollow(true);
-        else setActiveFollow(false);
+      if (down) {
+        if (activeFlat.length) moveTo(activeIndex + 1);
         return;
       }
-      if (key.pageUp || (key.ctrl && input === "u")) {
-        if (!activeFlat.length) return;
-        setActiveFollow(false);
-        const nextIdx = clamp(
-          activeIndex - visibleLogLines,
-          0,
-          activeFlat.length - 1,
-        );
-        setActiveSelected(activeFlat[nextIdx]?.nodeId ?? null);
+      if (key.name === "pageup" || (key.ctrl && input === "u")) {
+        if (activeFlat.length) moveTo(activeIndex - visibleLogLines());
         return;
       }
-      if (key.pageDown || (key.ctrl && input === "d")) {
-        if (!activeFlat.length) return;
-        const nextIdx = clamp(
-          activeIndex + visibleLogLines,
-          0,
-          activeFlat.length - 1,
-        );
-        setActiveSelected(activeFlat[nextIdx]?.nodeId ?? null);
-        if (nextIdx === activeFlat.length - 1) setActiveFollow(true);
-        else setActiveFollow(false);
+      if (key.name === "pagedown" || (key.ctrl && input === "d")) {
+        if (activeFlat.length) moveTo(activeIndex + visibleLogLines());
         return;
       }
 
       if (input === "z") {
-        if (rightTab === "logs") {
-          void toggleExpandSelected(getProperties);
-        } else {
-          void toggleNetExpandSelected(getResponseBody);
-        }
+        if (isLogs) void toggleExpandSelected(getProperties);
+        else void toggleNetExpandSelected(getResponseBody);
         return;
       }
 
       if (input === "Z") {
-        if (rightTab === "logs") collapseSelectedRegion();
+        if (isLogs) collapseSelectedRegion();
         else collapseNetSelectedRegion();
         return;
       }
@@ -490,36 +408,32 @@ function App({ opts }: AppProps) {
       if (input === "y") {
         if (!activeFlat.length) return;
         const nodeId =
-          (rightTab === "logs" ? selectedLogNodeId : selectedNetNodeId) ??
+          (isLogs ? selectedLogNodeId() : selectedNetNodeId()) ??
           activeFlat[activeFlat.length - 1]?.nodeId;
         if (!nodeId) return;
 
-        const root =
-          rightTab === "logs"
-            ? findNodeById(logTree, nodeId)
-            : findNodeById(netTree, nodeId);
+        const root = findNodeById(isLogs ? logTree() : netTree(), nodeId);
         if (!root) return;
 
         const text =
           root.net?.role === "body"
             ? serializeBodyOnly(root).join("\n")
             : serializeNodeDeep(root, 0).join("\n");
-        void (async () => {
-          const ok = await copyToClipboard(text);
+        void copyToClipboard(text).then((ok) => {
           setStatus(ok ? "copied" : "copy failed (no clipboard tool)");
-        })();
+        });
         return;
       }
 
-      if (rightTab === "network" && input === "/") {
-        setNetSearchOpen(true);
-        setFollowNetTail(false);
-        return;
-      }
-
-      if (rightTab === "logs" && input === "/") {
-        setLogSearchOpen(true);
-        setFollowTail(false);
+      if (input === "/") {
+        if (isLogs) {
+          setLogSearchOpen(true);
+          setFollowTail(false);
+        } else {
+          setNetSearchOpen(true);
+          setFollowNetTail(false);
+        }
+        key.preventDefault();
         return;
       }
     }
@@ -535,7 +449,7 @@ function App({ opts }: AppProps) {
     }
 
     if (input === "c") {
-      if (focus === "right" && rightTab === "network") {
+      if (focus() === "right" && rightTab() === "network") {
         clearNetwork();
         setStatus("network cleared");
       } else {
@@ -546,12 +460,8 @@ function App({ opts }: AppProps) {
     }
 
     if (input === "f") {
-      if (focus === "right") {
-        if (rightTab === "logs") setFollowTail(true);
-        else setFollowNetTail(true);
-      } else {
-        setFollowTail(true);
-      }
+      if (focus() === "right" && rightTab() === "network") setFollowNetTail(true);
+      else setFollowTail(true);
       return;
     }
 
@@ -562,87 +472,84 @@ function App({ opts }: AppProps) {
     }
   });
 
-  const attachedTitle = useMemo(() => {
-    if (attachedIndex == null) return null;
-    const t = targets[attachedIndex];
+  const attachedTitle = createMemo(() => {
+    const idx = attachedIndex();
+    if (idx == null) return null;
+    const t = targets()[idx];
     if (!t) return "(attached)";
     return (t.title ?? "").trim() || t.url || "(attached)";
-  }, [targets, attachedIndex]);
-
-  if (showLogo) {
-    return <LogoScreen onDismiss={() => setShowLogo(false)} />;
-  }
-
-  const connectionStatus = attachedIndex !== null;
+  });
 
   return (
-    <Box flexDirection="column" width="100%">
-      <Header
-        host={host}
-        port={opts.port}
-        connected={connectionStatus}
-        targetsCount={targets.length}
-        attachedTitle={attachedTitle}
-        columns={columns}
-      />
-
-      <Box flexGrow={1} height={mainHeight}>
-        <TargetList
-          targets={targets}
-          selectedIndex={selectedIndex}
-          attachedIndex={attachedIndex}
-          focused={focus === "targets"}
-          panelInnerHeight={panelInnerHeight}
-          columns={columns}
-          targetScrollTop={targetScrollTop}
+      <box flexDirection="column" width="100%" height="100%">
+        <Header
+          host={host()}
+          port={opts.port}
+          connected={attachedIndex() !== null}
+          targetsCount={targets().length}
+          attachedTitle={attachedTitle()}
+          columns={columns()}
         />
 
-        <RightPanel
-          focused={focus === "right"}
-          rightTab={rightTab}
-          flatLogs={flatLogs}
-          flatNet={flatNet}
-          selectedLogNodeId={selectedLogNodeId}
-          selectedNetNodeId={selectedNetNodeId}
-          logScrollTop={logScrollTop}
-          netScrollTop={netScrollTop}
-          followTail={followTail}
-          followNetTail={followNetTail}
-          visibleLogLines={visibleLogLines}
-          evalOpen={evalOpen}
-          evalText={evalText}
-          setEvalText={setEvalText}
-          logSearchOpen={logSearchOpen}
-          logSearchQuery={logSearchQuery}
-          setLogSearchQuery={setLogSearchQuery}
-          netSearchOpen={netSearchOpen}
-          netSearchQuery={netSearchQuery}
-          setNetSearchQuery={setNetSearchQuery}
-          columns={columns}
-        />
-      </Box>
+        <box flexDirection="row" flexGrow={1} height={mainHeight()}>
+          <TargetList
+            targets={targets()}
+            selectedIndex={selectedIndex()}
+            attachedIndex={attachedIndex()}
+            focused={focus() === "targets"}
+            panelInnerHeight={panelInnerHeight()}
+            columns={columns()}
+            targetScrollTop={targetScrollTop()}
+          />
 
-      <Footer
-        connected={connectionStatus}
-        status={status}
-        columns={columns}
-      />
-    </Box>
+          <RightPanel
+            focused={focus() === "right"}
+            rightTab={rightTab()}
+            flatLogs={flatLogs()}
+            flatNet={flatNet()}
+            selectedLogNodeId={selectedLogNodeId()}
+            selectedNetNodeId={selectedNetNodeId()}
+            logScrollTop={logScrollTop()}
+            netScrollTop={netScrollTop()}
+            followTail={followTail()}
+            followNetTail={followNetTail()}
+            visibleLogLines={visibleLogLines()}
+            evalOpen={evalOpen()}
+            evalText={evalText()}
+            setEvalText={setEvalText}
+            logSearchOpen={logSearchOpen()}
+            logSearchQuery={logSearchQuery()}
+            setLogSearchQuery={setLogSearchQuery}
+            netSearchOpen={netSearchOpen()}
+            netSearchQuery={netSearchQuery()}
+            setNetSearchQuery={setNetSearchQuery}
+            columns={columns()}
+          />
+        </box>
+
+        <Footer connected={attachedIndex() !== null} status={status()} columns={columns()} />
+      </box>
   );
 }
 
 export async function runTui(opts: CliOptions): Promise<void> {
-  const instance = render(
-    <App
-      opts={{
-        host: opts.host,
-        port: opts.port,
-        network: opts.network,
-        pollMs: opts.pollMs,
-        targetQuery: opts.targetQuery,
-      }}
-    />,
+  const renderer = await createCliRenderer({ exitOnCtrlC: false });
+  const exited = new Promise<void>((resolve) => renderer.once("destroy", () => resolve()));
+
+  await render(
+    () => (
+      <App
+        opts={{
+          host: opts.host,
+          port: opts.port,
+          network: opts.network,
+          pollMs: opts.pollMs,
+          targetQuery: opts.targetQuery,
+        }}
+      />
+    ),
+    renderer,
   );
 
-  await instance.waitUntilExit();
+  await exited;
 }

@@ -1,8 +1,7 @@
-import React, { useMemo } from "react";
-import { Box, Text } from "ink";
-import TextInput from "ink-text-input";
+import { For, Match, Switch, createMemo } from "solid-js";
+import { TextAttributes } from "@opentui/core";
 import type { FlatLogLine } from "../types/log.ts";
-import { ICONS } from "../utils/constants.ts";
+import { ICONS, COLORS } from "../utils/constants.ts";
 import { truncate, clamp } from "../utils/tree.ts";
 
 type RightTab = "logs" | "network";
@@ -38,175 +37,147 @@ function classifyLogLine(line: string): { color?: string; dim?: boolean } {
     l.includes("console.error") ||
     l.includes("log.error")
   )
-    return { color: "red" };
+    return { color: COLORS.red };
   if (
     l.includes("warn") ||
     l.includes("warning") ||
     l.includes("console.warn") ||
     l.includes("log.warning")
   ) {
-    return { color: "yellow" };
+    return { color: COLORS.yellow };
   }
-  if (l.startsWith("[eval]")) return { color: "green" };
-  if (l.startsWith("eval>") || l.startsWith("[eval]"))
-    return { color: "green" };
-  if (l.includes("[props]")) return { color: "cyan" };
-  if (l.includes("net.request")) return { color: "cyan", dim: true };
-  if (l.includes("net.response")) return { color: "cyan", dim: true };
-  if (l.startsWith("[hint]")) return { color: "magenta" };
+  if (l.startsWith("[eval]") || l.startsWith("eval>")) return { color: COLORS.green };
+  if (l.includes("[props]")) return { color: COLORS.cyan };
+  if (l.includes("net.request")) return { color: COLORS.cyan, dim: true };
+  if (l.includes("net.response")) return { color: COLORS.cyan, dim: true };
+  if (l.startsWith("[hint]")) return { color: COLORS.magenta };
   if (l.startsWith("[attached]") || l.startsWith("[transport]"))
-    return { color: "green" };
+    return { color: COLORS.green };
   const trimmed = line.trimStart();
-  if (/^"[^"]+"\s*:/.test(trimmed)) return { color: "cyan" };
+  if (/^"[^"]+"\s*:/.test(trimmed)) return { color: COLORS.cyan };
   if (/^\s*(null|true|false|-?\d+\.?\d*)\s*,?\s*$/.test(trimmed))
-    return { color: "yellow" };
+    return { color: COLORS.yellow };
   return { dim: false };
 }
 
-export function RightPanel({
-  focused,
-  rightTab,
-  flatLogs,
-  flatNet,
-  selectedLogNodeId,
-  selectedNetNodeId,
-  logScrollTop,
-  netScrollTop,
-  followTail,
-  followNetTail,
-  visibleLogLines,
-  evalOpen,
-  evalText,
-  setEvalText,
-  logSearchOpen,
-  logSearchQuery,
-  setLogSearchQuery,
-  netSearchOpen,
-  netSearchQuery,
-  setNetSearchQuery,
-  columns,
-}: RightPanelProps) {
-  const activeFlat = rightTab === "logs" ? flatLogs : flatNet;
-  const activeScrollTop = rightTab === "logs" ? logScrollTop : netScrollTop;
-  const activeSelectedId =
-    rightTab === "logs" ? selectedLogNodeId : selectedNetNodeId;
-  const activeFollow = rightTab === "logs" ? followTail : followNetTail;
+export function RightPanel(props: RightPanelProps) {
+  const activeFlat = () => (props.rightTab === "logs" ? props.flatLogs : props.flatNet);
+  const activeScrollTop = () =>
+    props.rightTab === "logs" ? props.logScrollTop : props.netScrollTop;
+  const activeSelectedId = () =>
+    props.rightTab === "logs" ? props.selectedLogNodeId : props.selectedNetNodeId;
+  const activeFollow = () => (props.rightTab === "logs" ? props.followTail : props.followNetTail);
 
-  const viewport = useMemo(() => {
-    if (!activeFlat.length)
-      return { start: 0, endExclusive: 0, lines: [] as FlatLogLine[] };
-    const start = clamp(
-      activeScrollTop,
-      0,
-      Math.max(0, activeFlat.length - visibleLogLines),
-    );
-    const endExclusive = clamp(start + visibleLogLines, 0, activeFlat.length);
-    return {
-      start,
-      endExclusive,
-      lines: activeFlat.slice(start, endExclusive),
-    };
-  }, [activeFlat, activeScrollTop, visibleLogLines]);
+  const viewport = createMemo(() => {
+    const flat = activeFlat();
+    if (!flat.length) return { start: 0, endExclusive: 0, lines: [] as FlatLogLine[] };
+    const start = clamp(activeScrollTop(), 0, Math.max(0, flat.length - props.visibleLogLines));
+    const endExclusive = clamp(start + props.visibleLogLines, 0, flat.length);
+    return { start, endExclusive, lines: flat.slice(start, endExclusive) };
+  });
+
+  const lineWidth = () => Math.max(10, Math.floor(props.columns * 0.67) - 6);
+  const tabAttr = (active: boolean) => (active ? TextAttributes.BOLD : TextAttributes.NONE);
+  const hintKey = (k: string) => <span style={{ fg: COLORS.yellow }}>{k}</span>;
 
   return (
-    <Box
+    <box
       flexDirection="column"
-      width="67%"
-      borderStyle="round"
-      borderColor={focused ? "green" : "gray"}
+      flexGrow={1}
+      border
+      borderStyle="rounded"
+      borderColor={props.focused ? COLORS.green : COLORS.gray}
       paddingX={1}
     >
-      <Text bold>
-        <Text
-          color={rightTab === "logs" ? "yellowBright" : "gray"}
-          bold={rightTab === "logs"}
+      <text wrapMode="none" attributes={TextAttributes.BOLD}>
+        <span
+          style={{
+            fg: props.rightTab === "logs" ? COLORS.yellowBright : COLORS.gray,
+            attributes: tabAttr(props.rightTab === "logs"),
+          }}
         >
           {ICONS.list} Logs
-        </Text>
-        <Text dimColor> │ </Text>
-        <Text
-          color={rightTab === "network" ? "magentaBright" : "gray"}
-          bold={rightTab === "network"}
+        </span>
+        <span style={{ fg: COLORS.gray }}> │ </span>
+        <span
+          style={{
+            fg: props.rightTab === "network" ? COLORS.magentaBright : COLORS.gray,
+            attributes: tabAttr(props.rightTab === "network"),
+          }}
         >
           {ICONS.network} Network
-        </Text>
-        <Text dimColor>{"  "}</Text>
-        <Text color="gray">
-          ({viewport.start + 1}-{viewport.endExclusive}/{activeFlat.length})
-        </Text>
-        <Text color={activeFollow ? "green" : "yellow"}>
-          {activeFollow
-            ? ` ${ICONS.connected} follow`
-            : ` ${ICONS.disconnected} paused`}
-        </Text>
-        {focused ? (
-          <Text color="greenBright"> {ICONS.star}</Text>
-        ) : null}
-      </Text>
-      <Box flexDirection="column">
-        {viewport.lines.map((line, i) => {
-          const idx = viewport.start + i;
-          const isSelected =
-            focused &&
-            activeFlat[idx]?.nodeId === activeSelectedId;
+        </span>
+        {"  "}
+        <span style={{ fg: COLORS.gray }}>
+          ({viewport().start + 1}-{viewport().endExclusive}/{activeFlat().length})
+        </span>
+        <span style={{ fg: activeFollow() ? COLORS.green : COLORS.yellow }}>
+          {activeFollow() ? ` ${ICONS.connected} follow` : ` ${ICONS.disconnected} paused`}
+        </span>
+        <span style={{ fg: COLORS.greenBright }}>{props.focused ? ` ${ICONS.star}` : ""}</span>
+      </text>
 
-          const icon = line.expandable
-            ? line.expanded
-              ? ICONS.expand
-              : ICONS.collapse
-            : " ";
-          const prefix = `${" ".repeat(line.indent * 2)}${icon} `;
-          const rendered = `${prefix}${line.text}`;
+      <box flexDirection="column" flexGrow={1}>
+        <For each={viewport().lines}>
+          {(line) => {
+            const isSelected = () => props.focused && line.nodeId === activeSelectedId();
+            const icon = line.expandable ? (line.expanded ? ICONS.expand : ICONS.collapse) : " ";
+            const rendered = `${" ".repeat(line.indent * 2)}${icon} ${line.text}`;
+            const style = classifyLogLine(line.text);
+            const attributes = () =>
+              (isSelected() ? TextAttributes.INVERSE : 0) |
+              (style.dim || (!isSelected() && !props.focused) ? TextAttributes.DIM : 0);
+            return (
+              <text wrapMode="none" fg={style.color} attributes={attributes()}>
+                {truncate(rendered, lineWidth())}
+              </text>
+            );
+          }}
+        </For>
+      </box>
 
-          const style = classifyLogLine(line.text);
-          return (
-            <Text
-              key={line.nodeId}
-              inverse={isSelected}
-              color={style.color as any}
-              dimColor={style.dim || (!isSelected && !focused)}
-            >
-              {truncate(
-                rendered,
-                Math.max(10, Math.floor(columns * 0.67) - 6),
-              )}
-            </Text>
-          );
-        })}
-      </Box>
-
-      {evalOpen ? (
-        <Box marginTop={0}>
-          <Text color="greenBright" bold>
-            {ICONS.zap} js›{" "}
-          </Text>
-          <TextInput value={evalText} onChange={setEvalText} />
-          <Text dimColor> (Enter run, Esc cancel)</Text>
-        </Box>
-      ) : netSearchOpen ? (
-        <Box marginTop={0}>
-          <Text color="cyanBright" bold>
-            {ICONS.search} /{" "}
-          </Text>
-          <TextInput value={netSearchQuery} onChange={setNetSearchQuery} />
-          <Text dimColor> (Enter done, Esc close, Ctrl+U clear)</Text>
-        </Box>
-      ) : logSearchOpen ? (
-        <Box marginTop={0}>
-          <Text color="cyanBright" bold>
-            {ICONS.search} /{" "}
-          </Text>
-          <TextInput value={logSearchQuery} onChange={setLogSearchQuery} />
-          <Text dimColor> (Enter done, Esc close, Ctrl+U clear)</Text>
-        </Box>
-      ) : (
-        <Text dimColor>
-          <Text color="yellow">l</Text> logs <Text color="yellow">n</Text>{" "}
-          network <Text color="yellow">j/k</Text> select{" "}
-          <Text color="yellow">z</Text> expand <Text color="yellow">/</Text>{" "}
-          filter <Text color="yellow">:</Text> eval
-        </Text>
-      )}
-    </Box>
+      <Switch
+        fallback={
+          <text wrapMode="none" attributes={TextAttributes.DIM}>
+            {hintKey("l")} logs {hintKey("n")} network {hintKey("j/k")} select {hintKey("z")} expand{" "}
+            {hintKey("/")} filter {hintKey(":")} eval
+          </text>
+        }
+      >
+        <Match when={props.evalOpen}>
+          <box flexDirection="row" height={1}>
+            <text wrapMode="none" fg={COLORS.greenBright} attributes={TextAttributes.BOLD}>
+              {ICONS.zap} js›{" "}
+            </text>
+            <input flexGrow={1} focused value={props.evalText} onInput={props.setEvalText} />
+            <text wrapMode="none" attributes={TextAttributes.DIM}>
+              {" "}(Enter run, Esc cancel)
+            </text>
+          </box>
+        </Match>
+        <Match when={props.netSearchOpen}>
+          <box flexDirection="row" height={1}>
+            <text wrapMode="none" fg={COLORS.cyanBright} attributes={TextAttributes.BOLD}>
+              {ICONS.search} /{" "}
+            </text>
+            <input flexGrow={1} focused value={props.netSearchQuery} onInput={props.setNetSearchQuery} />
+            <text wrapMode="none" attributes={TextAttributes.DIM}>
+              {" "}(Enter done, Esc close, Ctrl+U clear)
+            </text>
+          </box>
+        </Match>
+        <Match when={props.logSearchOpen}>
+          <box flexDirection="row" height={1}>
+            <text wrapMode="none" fg={COLORS.cyanBright} attributes={TextAttributes.BOLD}>
+              {ICONS.search} /{" "}
+            </text>
+            <input flexGrow={1} focused value={props.logSearchQuery} onInput={props.setLogSearchQuery} />
+            <text wrapMode="none" attributes={TextAttributes.DIM}>
+              {" "}(Enter done, Esc close, Ctrl+U clear)
+            </text>
+          </box>
+        </Match>
+      </Switch>
+    </box>
   );
 }

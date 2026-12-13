@@ -1,23 +1,20 @@
 import { build } from "bun";
-import { writeFile, chmod } from "fs/promises";
-import { readFile } from "fs/promises";
+import solidPlugin from "@opentui/solid/bun-plugin";
+import { writeFile, chmod, readFile } from "fs/promises";
 
-// Build the bin entry point - this will be the main executable
-// Using target: "node" ensures compatibility with both Node.js and Bun
+// OpenTUI relies on Bun's FFI, so the executable targets Bun.
+// Solid JSX is compiled ahead of time by the plugin, so no preload is needed at runtime.
 const binResult = await build({
   entrypoints: ["./bin/termdev.ts"],
   outdir: "./bin",
-  target: "node",
+  target: "bun",
   format: "esm",
   minify: false,
   sourcemap: "external",
-  // Keep dependencies external - they will be resolved at runtime
-  external: [
-    "chrome-remote-interface",
-    "ink",
-    "ink-text-input",
-    "react",
-  ],
+  plugins: [solidPlugin],
+  // Keep dependencies external - they will be resolved at runtime.
+  // solid-js is bundled so the plugin can pin its client (reactive) build.
+  external: ["chrome-remote-interface", "@opentui/core"],
 });
 
 if (!binResult.success) {
@@ -28,25 +25,18 @@ if (!binResult.success) {
   process.exit(1);
 }
 
-// Add shebang to the output file
-// The output will be termdev.js (or termdev.mjs depending on format)
-const outputFile = binResult.outputs[0]?.path;
+const outputFile = binResult.outputs.find((o) => o.kind === "entry-point")?.path;
 if (outputFile) {
   let content = await readFile(outputFile, "utf-8");
-  // Replace or add shebang that works with both Node.js and Bun
-  // Using 'node' as default - Bun can also run Node.js-compatible code
-  const shebang = "#!/usr/bin/env node\n";
+  const shebang = "#!/usr/bin/env bun";
   if (content.startsWith("#!")) {
-    // Replace existing shebang
     const lines = content.split("\n");
-    lines[0] = shebang.trim();
+    lines[0] = shebang;
     content = lines.join("\n");
   } else {
-    // Add new shebang
-    content = shebang + content;
+    content = `${shebang}\n${content}`;
   }
   await writeFile(outputFile, content);
-  // Ensure executable permissions
   await chmod(outputFile, 0o755);
 }
 

@@ -1,6 +1,6 @@
 # termdev
 
-A Bun + TypeScript **Chrome DevTools Protocol (CDP)** client with a terminal UI (Ink) for:
+A Bun + TypeScript **Chrome DevTools Protocol (CDP)** client with a terminal UI ([OpenTUI](https://github.com/anomalyco/opentui) + Solid) for:
 
 - **Logs**: console output + exceptions (supports selecting each line and expanding objects)
 - **Network**: request list with expandable request/response details (JSON responses are automatically formatted)
@@ -39,19 +39,17 @@ npm install -g @taotao7/termdev
 
 # or develop locally
 bun install
-# or with npm
-npm install
 ```
 
 ## Build
 
-This project uses Bun's bundler to create a single executable file that works with both Node.js and Bun:
+This project uses Bun's bundler (with the OpenTUI Solid plugin) to create a single executable file:
 
 ```bash
 bun run build
 ```
 
-The build script uses `target: "node"` to ensure compatibility with both runtimes. The bundled file is output to `bin/termdev.js` and can be run directly with either `node` or `bun`.
+The bundled file is output to `bin/termdev.js`. OpenTUI uses Bun's FFI, so **Bun (>= 1.2) is required at runtime**, also for the globally installed CLI.
 
 ## Run
 
@@ -60,16 +58,12 @@ The build script uses `target: "node"` to ensure compatibility with both runtime
 termdev
 
 # or inside this repo (development mode):
-bun run termdev        # Using Bun (runs source directly)
-npm run termdev         # Using Node.js with tsx (runs source directly)
-npm run termdev:bun     # Explicitly use Bun (runs source directly)
+bun run termdev        # runs source directly (Solid JSX via bunfig.toml preload)
+bun run dev            # watch mode
 
 # Run the bundled file directly:
-node bin/termdev.js     # Works with Node.js
-bun bin/termdev.js      # Also works with Bun
+bun bin/termdev.js
 ```
-
-**Note**: The bundled `bin/termdev.js` file works with both Node.js and Bun runtime. For development, the source TypeScript files are run directly using `tsx` (Node.js) or `bun` (Bun).
 
 Common options:
 

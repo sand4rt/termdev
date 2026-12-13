@@ -57,34 +57,22 @@ export const TARGET_ICONS: Record<string, string> = {
   other: ICONS.plug,
 };
 
-// ASCII Art Logo
-export const LOGO_ART = `
-╔═══════════════════════════════════════════════════════════════════╗
-║                                                                   ║ 
-║   ████████╗███████╗██████╗ ███╗   ███╗██████╗ ███████╗██╗   ██╗   ║
-║   ╚══██╔══╝██╔════╝██╔══██╗████╗ ████║██╔══██╗██╔════╝██║   ██║   ║
-║      ██║   █████╗  ██████╔╝██╔████╔██║██║  ██║█████╗  ██║   ██║   ║
-║      ██║   ██╔══╝  ██╔══██╗██║╚██╔╝██║██║  ██║██╔══╝  ╚██╗ ██╔╝   ║
-║      ██║   ███████╗██║  ██║██║ ╚═╝ ██║██████╔╝███████╗ ╚████╔╝    ║
-║      ╚═╝   ╚══════╝╚═╝  ╚═╝╚═╝     ╚═╝╚═════╝ ╚══════╝  ╚═══╝     ║
-║                                                                   ║
-╚═══════════════════════════════════════════════════════════════════╝
-`;
-
-export const LOGO_SUBTITLE = " Terminal DevTools for Chrome DevTools Protocol";
-export const LOGO_HINT = " Press any key to continue...";
+// Terminal-like named colors
+export const COLORS = {
+  black: "#000000",
+  red: "#ef4444",
+  green: "#22c55e",
+  yellow: "#eab308",
+  blue: "#3b82f6",
+  magenta: "#d946ef",
+  cyan: "#06b6d4",
+  white: "#e5e5e5",
+  gray: "#808080",
+  greenBright: "#4ade80",
+  yellowBright: "#fde047",
+  cyanBright: "#67e8f9",
+  magentaBright: "#f0abfc",
+} as const;
 
 // Color palettes
-export const RAINBOW_COLORS = [
-  "#FF6B6B",
-  "#FFE66D",
-  "#4ECDC4",
-  "#45B7D1",
-  "#96CEB4",
-  "#DDA0DD",
-  "#FF6B6B",
-] as const;
-
 export const HEADER_GRADIENT_COLORS = ["#00D9FF", "#00FF94", "#FFE600"] as const;
-export const SUBTITLE_GRADIENT_COLORS = ["#4ECDC4", "#45B7D1", "#96CEB4"] as const;
-export const HINT_GRADIENT_COLORS = ["#888888", "#aaaaaa", "#888888"] as const;

@@ -1,4 +1,4 @@
-import { useRef, useCallback, useEffect } from "react";
+import { onCleanup } from "solid-js";
 import type { Client } from "chrome-remote-interface";
 import { connectToTarget, safeCloseClient } from "../cdp.ts";
 import type { CdpTarget } from "../types.ts";
@@ -16,7 +16,7 @@ export type CdpClientCallbacks = {
 };
 
 export type CdpClientHookResult = {
-  clientRef: React.RefObject<Client | null>;
+  getClient: () => Client | null;
   attach: (target: CdpTarget, host: string, port: number) => Promise<boolean>;
   detach: () => Promise<void>;
   evaluate: (expression: string) => Promise<{
@@ -32,189 +32,181 @@ export function useCdpClient(
   callbacks: CdpClientCallbacks,
   opts: { network: boolean },
 ): CdpClientHookResult {
-  const clientRef = useRef<Client | null>(null);
-  const callbacksRef = useRef(callbacks);
-  callbacksRef.current = callbacks;
+  let client: Client | null = null;
 
-  const detach = useCallback(async () => {
-    const c = clientRef.current;
-    clientRef.current = null;
+  const detach = async () => {
+    const c = client;
+    client = null;
     await safeCloseClient(c);
-  }, []);
+  };
 
-  const attach = useCallback(
-    async (target: CdpTarget, host: string, port: number): Promise<boolean> => {
-      await detach();
+  const attach = async (target: CdpTarget, host: string, port: number): Promise<boolean> => {
+    await detach();
 
-      let c: Client;
-      try {
-        c = await connectToTarget(target, { host, port });
-      } catch (err) {
-        callbacksRef.current.onTextLog(String(err));
-        return false;
-      }
+    let c: Client;
+    try {
+      c = await connectToTarget(target, { host, port });
+    } catch (err) {
+      callbacks.onTextLog(String(err));
+      return false;
+    }
 
-      clientRef.current = c;
+    client = c;
 
-      const anyClient = c as any;
-      if (typeof anyClient.on === "function") {
-        anyClient.on("disconnect", () => {
-          callbacksRef.current.onDisconnect();
-        });
-      }
+    const anyClient = c as any;
+    if (typeof anyClient.on === "function") {
+      anyClient.on("disconnect", () => {
+        callbacks.onDisconnect();
+      });
+    }
 
-      const { Runtime, Log, Network, Console } = anyClient;
-      try {
-        await Promise.all([
-          Runtime?.enable?.(),
-          Console?.enable?.(),
-          Log?.enable?.(),
-          Network?.enable?.(),
-        ]);
-      } catch (err) {
-        callbacksRef.current.onTextLog(`[enable] ${String(err)}`);
-      }
+    const { Runtime, Log, Network, Console } = anyClient;
+    try {
+      await Promise.all([
+        Runtime?.enable?.(),
+        Console?.enable?.(),
+        Log?.enable?.(),
+        Network?.enable?.(),
+      ]);
+    } catch (err) {
+      callbacks.onTextLog(`[enable] ${String(err)}`);
+    }
 
-      Runtime?.consoleAPICalled?.((p: any) => {
-        const type = String(p?.type ?? "log");
-        const args = Array.isArray(p?.args) ? (p.args as RemoteObject[]) : [];
-        callbacksRef.current.onLog(`console.${type}`, args, p?.timestamp);
+    Runtime?.consoleAPICalled?.((p: any) => {
+      const type = String(p?.type ?? "log");
+      const args = Array.isArray(p?.args) ? (p.args as RemoteObject[]) : [];
+      callbacks.onLog(`console.${type}`, args, p?.timestamp);
+    });
+
+    Runtime?.exceptionThrown?.((p: any) => {
+      const details = p?.exceptionDetails;
+      const text = details?.text ? String(details.text) : "exception";
+      const args = details?.exception
+        ? ([details.exception] as RemoteObject[])
+        : [];
+      callbacks.onLog(`exception ${text}`.trimEnd(), args, p?.timestamp);
+    });
+
+    Console?.messageAdded?.((p: any) => {
+      const msg = p?.message ?? p;
+      const source =
+        typeof msg?.source === "string" ? String(msg.source) : "";
+      if (source === "console-api") return;
+
+      const level = String(msg?.level ?? "log");
+      const text = String(msg?.text ?? "");
+      const params = Array.isArray(msg?.parameters)
+        ? (msg.parameters as RemoteObject[])
+        : [];
+      callbacks.onLog(
+        `console.${level} ${text}`.trimEnd(),
+        params,
+        msg?.timestamp,
+      );
+    });
+
+    Log?.entryAdded?.((p: any) => {
+      const entry = p?.entry ?? p;
+      const level = String(entry?.level ?? "info");
+      const text = String(entry?.text ?? "");
+      const url = entry?.url ? ` (${entry.url})` : "";
+      callbacks.onTextLog(`log.${level} ${text}${url}`.trimEnd());
+    });
+
+    Network?.requestWillBeSent?.((p: any) => {
+      const rid = String(p?.requestId ?? "");
+      if (!rid) return;
+      const req = p?.request;
+      callbacks.onNetworkRequest(rid, {
+        startTimestamp: p?.timestamp,
+        method: String(req?.method ?? ""),
+        url: String(req?.url ?? ""),
+        requestHeaders: (req?.headers ?? {}) as Record<string, string>,
+        postData: typeof req?.postData === "string" ? req.postData : undefined,
+        initiator: p?.initiator?.url ? String(p.initiator.url) : undefined,
+        type: p?.type ? String(p.type) : undefined,
+      });
+    });
+
+    Network?.responseReceived?.((p: any) => {
+      const rid = String(p?.requestId ?? "");
+      if (!rid) return;
+      const res = p?.response;
+      callbacks.onNetworkResponse(rid, {
+        status: typeof res?.status === "number" ? res.status : undefined,
+        statusText: typeof res?.statusText === "string" ? res.statusText : undefined,
+        mimeType: typeof res?.mimeType === "string" ? res.mimeType : undefined,
+        protocol: typeof res?.protocol === "string" ? res.protocol : undefined,
+        remoteIPAddress: typeof res?.remoteIPAddress === "string" ? res.remoteIPAddress : undefined,
+        remotePort: typeof res?.remotePort === "number" ? res.remotePort : undefined,
+        fromDiskCache: Boolean(res?.fromDiskCache),
+        fromServiceWorker: Boolean(res?.fromServiceWorker),
+        responseHeaders: (res?.headers ?? {}) as Record<string, string>,
+      });
+    });
+
+    Network?.loadingFinished?.((p: any) => {
+      const rid = String(p?.requestId ?? "");
+      if (!rid) return;
+      callbacks.onNetworkFinished(rid, {
+        endTimestamp: p?.timestamp,
+        encodedDataLength: typeof p?.encodedDataLength === "number" ? p.encodedDataLength : undefined,
+      });
+    });
+
+    Network?.loadingFailed?.((p: any) => {
+      const rid = String(p?.requestId ?? "");
+      if (!rid) return;
+      callbacks.onNetworkFailed(rid, {
+        endTimestamp: p?.timestamp,
+        errorText: typeof p?.errorText === "string" ? p.errorText : "failed",
+        canceled: Boolean(p?.canceled),
+      });
+    });
+
+    if (opts.network) {
+      Network?.webSocketFrameSent?.((p: any) => {
+        const payload = String(p?.response?.payloadData ?? "");
+        const truncated = payload.length > 200 ? payload.slice(0, 200) + "…" : payload;
+        callbacks.onTextLog(`ws.sent ${truncated}`.trimEnd());
       });
 
-      Runtime?.exceptionThrown?.((p: any) => {
-        const details = p?.exceptionDetails;
-        const text = details?.text ? String(details.text) : "exception";
-        const args = details?.exception
-          ? ([details.exception] as RemoteObject[])
-          : [];
-        callbacksRef.current.onLog(`exception ${text}`.trimEnd(), args, p?.timestamp);
+      Network?.webSocketFrameReceived?.((p: any) => {
+        const payload = String(p?.response?.payloadData ?? "");
+        const truncated = payload.length > 200 ? payload.slice(0, 200) + "…" : payload;
+        callbacks.onTextLog(`ws.recv ${truncated}`.trimEnd());
       });
+    }
 
-      Console?.messageAdded?.((p: any) => {
-        const msg = p?.message ?? p;
-        const source =
-          typeof msg?.source === "string" ? String(msg.source) : "";
-        if (source === "console-api") return;
-
-        const level = String(msg?.level ?? "log");
-        const text = String(msg?.text ?? "");
-        const params = Array.isArray(msg?.parameters)
-          ? (msg.parameters as RemoteObject[])
-          : [];
-        callbacksRef.current.onLog(
-          `console.${level} ${text}`.trimEnd(),
-          params,
-          msg?.timestamp,
-        );
+    try {
+      await Runtime?.evaluate?.({
+        expression: `console.log("[termdev] attached", new Date().toISOString())`,
       });
+    } catch {
+      // ignore
+    }
 
-      Log?.entryAdded?.((p: any) => {
-        const entry = p?.entry ?? p;
-        const level = String(entry?.level ?? "info");
-        const text = String(entry?.text ?? "");
-        const url = entry?.url ? ` (${entry.url})` : "";
-        callbacksRef.current.onTextLog(`log.${level} ${text}${url}`.trimEnd());
+    return true;
+  };
+
+  const evaluate = async (expression: string) => {
+    const c = client as any;
+    const Runtime = c?.Runtime;
+    if (!Runtime?.evaluate) return null;
+
+    try {
+      return await Runtime.evaluate({
+        expression,
+        awaitPromise: true,
+        returnByValue: false,
       });
+    } catch {
+      return null;
+    }
+  };
 
-      Network?.requestWillBeSent?.((p: any) => {
-        const rid = String(p?.requestId ?? "");
-        if (!rid) return;
-        const req = p?.request;
-        callbacksRef.current.onNetworkRequest(rid, {
-          startTimestamp: p?.timestamp,
-          method: String(req?.method ?? ""),
-          url: String(req?.url ?? ""),
-          requestHeaders: (req?.headers ?? {}) as Record<string, string>,
-          postData: typeof req?.postData === "string" ? req.postData : undefined,
-          initiator: p?.initiator?.url ? String(p.initiator.url) : undefined,
-          type: p?.type ? String(p.type) : undefined,
-        });
-      });
-
-      Network?.responseReceived?.((p: any) => {
-        const rid = String(p?.requestId ?? "");
-        if (!rid) return;
-        const res = p?.response;
-        callbacksRef.current.onNetworkResponse(rid, {
-          status: typeof res?.status === "number" ? res.status : undefined,
-          statusText: typeof res?.statusText === "string" ? res.statusText : undefined,
-          mimeType: typeof res?.mimeType === "string" ? res.mimeType : undefined,
-          protocol: typeof res?.protocol === "string" ? res.protocol : undefined,
-          remoteIPAddress: typeof res?.remoteIPAddress === "string" ? res.remoteIPAddress : undefined,
-          remotePort: typeof res?.remotePort === "number" ? res.remotePort : undefined,
-          fromDiskCache: Boolean(res?.fromDiskCache),
-          fromServiceWorker: Boolean(res?.fromServiceWorker),
-          responseHeaders: (res?.headers ?? {}) as Record<string, string>,
-        });
-      });
-
-      Network?.loadingFinished?.((p: any) => {
-        const rid = String(p?.requestId ?? "");
-        if (!rid) return;
-        callbacksRef.current.onNetworkFinished(rid, {
-          endTimestamp: p?.timestamp,
-          encodedDataLength: typeof p?.encodedDataLength === "number" ? p.encodedDataLength : undefined,
-        });
-      });
-
-      Network?.loadingFailed?.((p: any) => {
-        const rid = String(p?.requestId ?? "");
-        if (!rid) return;
-        callbacksRef.current.onNetworkFailed(rid, {
-          endTimestamp: p?.timestamp,
-          errorText: typeof p?.errorText === "string" ? p.errorText : "failed",
-          canceled: Boolean(p?.canceled),
-        });
-      });
-
-      if (opts.network) {
-        Network?.webSocketFrameSent?.((p: any) => {
-          const payload = String(p?.response?.payloadData ?? "");
-          const truncated = payload.length > 200 ? payload.slice(0, 200) + "…" : payload;
-          callbacksRef.current.onTextLog(`ws.sent ${truncated}`.trimEnd());
-        });
-
-        Network?.webSocketFrameReceived?.((p: any) => {
-          const payload = String(p?.response?.payloadData ?? "");
-          const truncated = payload.length > 200 ? payload.slice(0, 200) + "…" : payload;
-          callbacksRef.current.onTextLog(`ws.recv ${truncated}`.trimEnd());
-        });
-      }
-
-      try {
-        await Runtime?.evaluate?.({
-          expression: `console.log("[termdev] attached", new Date().toISOString())`,
-        });
-      } catch {
-        // ignore
-      }
-
-      return true;
-    },
-    [detach, opts.network],
-  );
-
-  const evaluate = useCallback(
-    async (expression: string) => {
-      const c = clientRef.current as any;
-      const Runtime = c?.Runtime;
-      if (!Runtime?.evaluate) return null;
-
-      try {
-        return await Runtime.evaluate({
-          expression,
-          awaitPromise: true,
-          returnByValue: false,
-        });
-      } catch {
-        return null;
-      }
-    },
-    [],
-  );
-
-  const getProperties = useCallback(async (objectId: string): Promise<LogNode[]> => {
-    const c = clientRef.current as any;
+  const getProperties = async (objectId: string): Promise<LogNode[]> => {
+    const c = client as any;
     const Runtime = c?.Runtime;
     if (!Runtime?.getProperties) {
       throw new Error("Runtime.getProperties is not available (not attached?)");
@@ -264,39 +256,34 @@ export function useCdpClient(
     }
 
     return children;
-  }, []);
+  };
 
-  const getResponseBody = useCallback(
-    async (requestId: string): Promise<{ body: string; base64Encoded: boolean }> => {
-      const c = clientRef.current as any;
-      const Network = c?.Network;
-      if (!Network?.getResponseBody) {
-        throw new Error("Network.getResponseBody is not available (not attached?)");
-      }
-      const res = await Network.getResponseBody({ requestId });
-      return {
-        body: String(res?.body ?? ""),
-        base64Encoded: Boolean(res?.base64Encoded),
-      };
-    },
-    [],
-  );
+  const getResponseBody = async (requestId: string): Promise<{ body: string; base64Encoded: boolean }> => {
+    const c = client as any;
+    const Network = c?.Network;
+    if (!Network?.getResponseBody) {
+      throw new Error("Network.getResponseBody is not available (not attached?)");
+    }
+    const res = await Network.getResponseBody({ requestId });
+    return {
+      body: String(res?.body ?? ""),
+      base64Encoded: Boolean(res?.base64Encoded),
+    };
+  };
 
-  const ping = useCallback(() => {
-    const c = clientRef.current as any;
+  const ping = () => {
+    const c = client as any;
     c?.Runtime?.evaluate?.({
       expression: `console.log("[termdev] ping", new Date().toISOString())`,
     });
-  }, []);
+  };
 
-  useEffect(() => {
-    return () => {
-      void detach();
-    };
-  }, [detach]);
+  onCleanup(() => {
+    void detach();
+  });
 
   return {
-    clientRef,
+    getClient: () => client,
     attach,
     detach,
     evaluate,

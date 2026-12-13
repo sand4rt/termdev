@@ -1,4 +1,11 @@
-import { useState, useMemo, useCallback, useEffect, useRef } from "react";
+import {
+  createSignal,
+  createMemo,
+  createEffect,
+  on,
+  type Accessor,
+  type Setter,
+} from "solid-js";
 import type { LogNode, FlatLogLine } from "../types/log.ts";
 import type { NetRecord } from "../types/network.ts";
 import { formatTime } from "../format.ts";
@@ -7,25 +14,24 @@ import {
   flattenLogTree,
   updateNodeById,
   findNodeById,
-  splitLines,
   formatResponseBody,
 } from "../utils/tree.ts";
 import { NET_MAX_ITEMS, HEADER_LIMIT, BODY_LINE_LIMIT } from "../utils/constants.ts";
 
 export type UseNetTreeResult = {
-  netTree: LogNode[];
-  flatNet: FlatLogLine[];
-  selectedNetNodeId: string | null;
-  setSelectedNetNodeId: React.Dispatch<React.SetStateAction<string | null>>;
-  followNetTail: boolean;
-  setFollowNetTail: React.Dispatch<React.SetStateAction<boolean>>;
-  netScrollTop: number;
-  setNetScrollTop: React.Dispatch<React.SetStateAction<number>>;
-  selectedNetIndex: number;
-  netSearchQuery: string;
-  setNetSearchQuery: React.Dispatch<React.SetStateAction<string>>;
-  netSearchOpen: boolean;
-  setNetSearchOpen: React.Dispatch<React.SetStateAction<boolean>>;
+  netTree: Accessor<LogNode[]>;
+  flatNet: Accessor<FlatLogLine[]>;
+  selectedNetNodeId: Accessor<string | null>;
+  setSelectedNetNodeId: Setter<string | null>;
+  followNetTail: Accessor<boolean>;
+  setFollowNetTail: Setter<boolean>;
+  netScrollTop: Accessor<number>;
+  setNetScrollTop: Setter<number>;
+  selectedNetIndex: Accessor<number>;
+  netSearchQuery: Accessor<string>;
+  setNetSearchQuery: Setter<string>;
+  netSearchOpen: Accessor<boolean>;
+  setNetSearchOpen: Setter<boolean>;
   clearNetwork: () => void;
   upsertNet: (rid: string, patch: Partial<NetRecord>) => void;
   ensureNetRequestNode: (rid: string) => void;
@@ -37,80 +43,83 @@ export type UseNetTreeResult = {
   getNetRecord: (rid: string) => NetRecord | undefined;
 };
 
-export function useNetTree(visibleLogLines: number): UseNetTreeResult {
-  const [netTree, setNetTree] = useState<LogNode[]>([]);
-  const [followNetTail, setFollowNetTail] = useState(true);
-  const [netScrollTop, setNetScrollTop] = useState(0);
-  const [selectedNetNodeId, setSelectedNetNodeId] = useState<string | null>(null);
-  const [netSearchOpen, setNetSearchOpen] = useState(false);
-  const [netSearchQuery, setNetSearchQuery] = useState("");
+export function useNetTree(visibleLogLines: Accessor<number>): UseNetTreeResult {
+  const [netTree, setNetTree] = createSignal<LogNode[]>([]);
+  const [followNetTail, setFollowNetTail] = createSignal(true);
+  const [netScrollTop, setNetScrollTop] = createSignal(0);
+  const [selectedNetNodeId, setSelectedNetNodeId] = createSignal<string | null>(null);
+  const [netSearchOpen, setNetSearchOpen] = createSignal(false);
+  const [netSearchQuery, setNetSearchQuery] = createSignal("");
 
-  const netByIdRef = useRef<Map<string, NetRecord>>(new Map());
-  const isExpandingRef = useRef(false);
-  const nextNodeIdRef = useRef(0);
+  const netById = new Map<string, NetRecord>();
+  let isExpanding = false;
+  let nextNodeId = 0;
 
-  const newNodeId = useCallback(() => `net_n${++nextNodeIdRef.current}`, []);
+  const newNodeId = () => `net_n${++nextNodeId}`;
 
-  const filteredNetTree = useMemo(() => {
-    const q = netSearchQuery.trim().toLowerCase();
-    if (!q) return netTree;
+  const filteredNetTree = createMemo(() => {
+    const tree = netTree();
+    const q = netSearchQuery().trim().toLowerCase();
+    if (!q) return tree;
 
-    return netTree.filter((n) => {
+    return tree.filter((n) => {
       const hay = `${n.label ?? ""} ${n.text ?? ""}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [netTree, netSearchQuery]);
+  });
 
-  const flatNet = useMemo(
-    () => flattenLogTree(filteredNetTree),
-    [filteredNetTree],
+  const flatNet = createMemo(() => flattenLogTree(filteredNetTree()));
+
+  const selectedNetIndex = createMemo(() => {
+    const flat = flatNet();
+    if (!flat.length) return -1;
+    const sel = selectedNetNodeId();
+    if (!sel) return flat.length - 1;
+    const idx = flat.findIndex((l) => l.nodeId === sel);
+    return idx >= 0 ? idx : flat.length - 1;
+  });
+
+  createEffect(
+    on(
+      [() => flatNet().length, followNetTail, visibleLogLines, selectedNetNodeId],
+      ([len, follow, visible, selected]) => {
+        const flat = flatNet();
+        if (!len) {
+          setSelectedNetNodeId(null);
+          setNetScrollTop(0);
+          return;
+        }
+
+        if (!selected) {
+          setSelectedNetNodeId(flat[len - 1]?.nodeId ?? null);
+        }
+
+        if (follow) {
+          setSelectedNetNodeId(flat[len - 1]?.nodeId ?? null);
+          setNetScrollTop(Math.max(0, len - visible));
+          return;
+        }
+
+        setNetScrollTop((top) => clamp(top, 0, Math.max(0, len - visible)));
+      },
+    ),
   );
 
-  const selectedNetIndex = useMemo(() => {
-    if (!flatNet.length) return -1;
-    if (!selectedNetNodeId) return flatNet.length - 1;
-    const idx = flatNet.findIndex((l) => l.nodeId === selectedNetNodeId);
-    return idx >= 0 ? idx : flatNet.length - 1;
-  }, [flatNet, selectedNetNodeId]);
+  createEffect(
+    on(netSearchQuery, (q) => {
+      if (q.trim()) setFollowNetTail(false);
+    }),
+  );
 
-  useEffect(() => {
-    if (!flatNet.length) {
-      setSelectedNetNodeId(null);
-      setNetScrollTop(0);
-      return;
-    }
+  const upsertNet = (rid: string, patch: Partial<NetRecord>) => {
+    const prev = netById.get(rid) ?? ({ requestId: rid } as NetRecord);
+    netById.set(rid, { ...prev, ...patch });
+  };
 
-    if (!selectedNetNodeId) {
-      setSelectedNetNodeId(flatNet[flatNet.length - 1]?.nodeId ?? null);
-    }
+  const getNetRecord = (rid: string) => netById.get(rid);
 
-    if (followNetTail) {
-      setSelectedNetNodeId(flatNet[flatNet.length - 1]?.nodeId ?? null);
-      setNetScrollTop(Math.max(0, flatNet.length - visibleLogLines));
-      return;
-    }
-
-    setNetScrollTop((top) =>
-      clamp(top, 0, Math.max(0, flatNet.length - visibleLogLines)),
-    );
-  }, [flatNet.length, followNetTail, visibleLogLines, selectedNetNodeId]);
-
-  useEffect(() => {
-    if (netSearchQuery.trim()) setFollowNetTail(false);
-  }, [netSearchQuery]);
-
-  const upsertNet = useCallback((rid: string, patch: Partial<NetRecord>) => {
-    const prev =
-      netByIdRef.current.get(rid) ?? ({ requestId: rid } as NetRecord);
-    netByIdRef.current.set(rid, { ...prev, ...patch });
-  }, []);
-
-  const getNetRecord = useCallback((rid: string) => {
-    return netByIdRef.current.get(rid);
-  }, []);
-
-  const getNetLabel = useCallback((rid: string) => {
-    const r = netByIdRef.current.get(rid);
+  const getNetLabel = (rid: string) => {
+    const r = netById.get(rid);
     const time = formatTime(r?.startTimestamp ?? Date.now());
     const method = r?.method ?? "";
     const url = r?.url ?? "";
@@ -121,9 +130,9 @@ export function useNetTree(visibleLogLines: number): UseNetTreeResult {
         ? ` ${status}`
         : "";
     return `[${time}] ${method} ${url}${tail}`.trimEnd();
-  }, []);
+  };
 
-  const buildHeadersChildren = useCallback((headers?: Record<string, string>) => {
+  const buildHeadersChildren = (headers?: Record<string, string>) => {
     const entries = Object.entries(headers ?? {});
     entries.sort((a, b) => a[0].localeCompare(b[0]));
     const sliced = entries.slice(0, HEADER_LIMIT);
@@ -140,35 +149,23 @@ export function useNetTree(visibleLogLines: number): UseNetTreeResult {
       });
     }
     if (children.length === 0)
-      children.push({
-        id: newNodeId(),
-        kind: "meta" as const,
-        text: "(no headers)",
-      });
+      children.push({ id: newNodeId(), kind: "meta" as const, text: "(no headers)" });
     return children;
-  }, [newNodeId]);
+  };
 
-  const buildNetChildren = useCallback((rid: string): LogNode[] => {
-    const r = netByIdRef.current.get(rid);
+  const textNode = (text: string): LogNode => ({
+    id: newNodeId(),
+    kind: "text" as const,
+    text,
+  });
+
+  const buildNetChildren = (rid: string): LogNode[] => {
+    const r = netById.get(rid);
     const meta: LogNode[] = [];
-    if (r?.type)
-      meta.push({
-        id: newNodeId(),
-        kind: "text" as const,
-        text: `type: ${r.type}`,
-      });
-    if (r?.initiator)
-      meta.push({
-        id: newNodeId(),
-        kind: "text" as const,
-        text: `initiator: ${r.initiator}`,
-      });
+    if (r?.type) meta.push(textNode(`type: ${r.type}`));
+    if (r?.initiator) meta.push(textNode(`initiator: ${r.initiator}`));
     if (typeof r?.encodedDataLength === "number")
-      meta.push({
-        id: newNodeId(),
-        kind: "text" as const,
-        text: `bytes: ${r.encodedDataLength}`,
-      });
+      meta.push(textNode(`bytes: ${r.encodedDataLength}`));
 
     const reqHeadersNode: LogNode = {
       id: `net:${rid}:reqHeaders`,
@@ -184,39 +181,18 @@ export function useNetTree(visibleLogLines: number): UseNetTreeResult {
     if (r?.statusText) resLineParts.push(r.statusText);
     if (r?.mimeType) resLineParts.push(r.mimeType);
     const resMeta: LogNode[] = [];
-    if (r?.protocol)
-      resMeta.push({
-        id: newNodeId(),
-        kind: "text" as const,
-        text: `protocol: ${r.protocol}`,
-      });
+    if (r?.protocol) resMeta.push(textNode(`protocol: ${r.protocol}`));
     if (r?.remoteIPAddress) {
       const port = typeof r.remotePort === "number" ? `:${r.remotePort}` : "";
-      resMeta.push({
-        id: newNodeId(),
-        kind: "text" as const,
-        text: `remote: ${r.remoteIPAddress}${port}`,
-      });
+      resMeta.push(textNode(`remote: ${r.remoteIPAddress}${port}`));
     }
-    if (r?.fromDiskCache)
-      resMeta.push({
-        id: newNodeId(),
-        kind: "text" as const,
-        text: `fromDiskCache: true`,
-      });
-    if (r?.fromServiceWorker)
-      resMeta.push({
-        id: newNodeId(),
-        kind: "text" as const,
-        text: `fromServiceWorker: true`,
-      });
+    if (r?.fromDiskCache) resMeta.push(textNode(`fromDiskCache: true`));
+    if (r?.fromServiceWorker) resMeta.push(textNode(`fromServiceWorker: true`));
 
     const resHeadersNode: LogNode = {
       id: `net:${rid}:resHeaders`,
       kind: "entry" as const,
-      label: `Response Headers (${
-        Object.keys(r?.responseHeaders ?? {}).length
-      })`,
+      label: `Response Headers (${Object.keys(r?.responseHeaders ?? {}).length})`,
       expanded: false,
       children: buildHeadersChildren(r?.responseHeaders),
       net: { requestId: rid, role: "headers", which: "response" },
@@ -227,50 +203,55 @@ export function useNetTree(visibleLogLines: number): UseNetTreeResult {
       kind: "entry" as const,
       label: "Response Body",
       expanded: false,
-      children: [
-        { id: newNodeId(), kind: "meta" as const, text: "(press z to load)" },
-      ],
+      children: [{ id: newNodeId(), kind: "meta" as const, text: "(press z to load)" }],
       net: { requestId: rid, role: "body" },
     };
 
     const responseNode: LogNode = {
       id: `net:${rid}:response`,
       kind: "entry" as const,
-      label: `Response${
-        resLineParts.length ? `: ${resLineParts.join(" ")}` : ""
-      }`,
+      label: `Response${resLineParts.length ? `: ${resLineParts.join(" ")}` : ""}`,
       expanded: false,
       children: [resHeadersNode, ...resMeta, bodyNode],
       net: { requestId: rid, role: "response" },
     };
 
-    const reqBodyNode: LogNode = {
-      id: `net:${rid}:reqBody`,
-      kind: "entry" as const,
-      label: "Request Body",
-      expanded: false,
-      children: [
-        { id: newNodeId(), kind: "meta" as const, text: "(press z to view)" },
-      ],
-      net: { requestId: rid, role: "body", which: "request" },
-    };
-
     const reqMeta: LogNode[] = [];
     if (r?.postData) {
-      reqMeta.push(reqBodyNode);
+      reqMeta.push({
+        id: `net:${rid}:reqBody`,
+        kind: "entry" as const,
+        label: "Request Body",
+        expanded: false,
+        children: [{ id: newNodeId(), kind: "meta" as const, text: "(press z to view)" }],
+        net: { requestId: rid, role: "body", which: "request" },
+      });
     }
 
     return [...meta, reqHeadersNode, ...reqMeta, responseNode];
-  }, [newNodeId, buildHeadersChildren]);
+  };
 
-  const ensureNetRequestNode = useCallback((rid: string) => {
+  const buildBodyChildren = (body: string, base64Encoded: boolean): LogNode[] => {
+    const { lines, typeHint } = formatResponseBody(body, base64Encoded);
+    const children: LogNode[] = [
+      { id: newNodeId(), kind: "meta" as const, text: typeHint },
+      ...lines.slice(0, BODY_LINE_LIMIT).map(textNode),
+    ];
+    if (lines.length > BODY_LINE_LIMIT) {
+      children.push({
+        id: newNodeId(),
+        kind: "meta" as const,
+        text: `… (${lines.length - BODY_LINE_LIMIT} more lines)`,
+      });
+    }
+    return children;
+  };
+
+  const ensureNetRequestNode = (rid: string) => {
     setNetTree((prev) => {
       const id = `net:${rid}`;
       if (findNodeById(prev, id)) {
-        return updateNodeById(prev, id, (n) => ({
-          ...n,
-          label: getNetLabel(rid),
-        }));
+        return updateNodeById(prev, id, (n) => ({ ...n, label: getNetLabel(rid) }));
       }
       const next = prev.concat([
         {
@@ -283,9 +264,9 @@ export function useNetTree(visibleLogLines: number): UseNetTreeResult {
       ]);
       return next.length > NET_MAX_ITEMS ? next.slice(next.length - NET_MAX_ITEMS) : next;
     });
-  }, [getNetLabel]);
+  };
 
-  const updateNetNodeLabel = useCallback((rid: string) => {
+  const updateNetNodeLabel = (rid: string) => {
     const id = `net:${rid}`;
     setNetTree((prev) =>
       updateNodeById(prev, id, (n) => {
@@ -296,221 +277,132 @@ export function useNetTree(visibleLogLines: number): UseNetTreeResult {
         return { ...n, label: getNetLabel(rid), children };
       }),
     );
-  }, [getNetLabel, buildNetChildren]);
+  };
 
-  const clearNetwork = useCallback(() => {
+  const clearNetwork = () => {
     setNetTree([]);
-    netByIdRef.current.clear();
+    netById.clear();
     setSelectedNetNodeId(null);
     setNetScrollTop(0);
     setFollowNetTail(true);
     setNetSearchQuery("");
-  }, []);
+  };
 
-  const toggleNetExpandSelected = useCallback(
-    async (
-      getResponseBody: (requestId: string) => Promise<{ body: string; base64Encoded: boolean }>,
-    ) => {
-      if (isExpandingRef.current) return;
-      if (!flatNet.length) return;
-      const nodeId = selectedNetNodeId ?? flatNet[flatNet.length - 1]?.nodeId;
-      if (!nodeId) return;
+  const setNodeExpanded = (nodeId: string, expanded: boolean) =>
+    setNetTree((prev) => updateNodeById(prev, nodeId, (n) => ({ ...n, expanded })));
 
-      const node = findNodeById(netTree, nodeId);
-      if (!node) return;
+  const setNodeChildren = (nodeId: string, children: LogNode[]) =>
+    setNetTree((prev) =>
+      updateNodeById(prev, nodeId, (n) => ({ ...n, loading: false, children })),
+    );
 
-      const hasChildren =
-        Array.isArray(node.children) && node.children.length > 0;
-      const expandable =
-        node.kind === "entry" ? hasChildren || Boolean(node.net) : false;
-      if (!expandable) return;
+  const toggleNetExpandSelected = async (
+    getResponseBody: (requestId: string) => Promise<{ body: string; base64Encoded: boolean }>,
+  ) => {
+    if (isExpanding) return;
+    const flat = flatNet();
+    if (!flat.length) return;
+    const nodeId = selectedNetNodeId() ?? flat[flat.length - 1]?.nodeId;
+    if (!nodeId) return;
 
-      const nextExpanded = !Boolean(node.expanded);
+    const node = findNodeById(netTree(), nodeId);
+    if (!node) return;
 
-      if (node.net?.role === "request") {
-        const rid = node.net.requestId;
-        setNetTree((prev) =>
-          updateNodeById(prev, nodeId, (n) => {
-            const already = Array.isArray(n.children) && n.children.length > 0;
-            const children = already ? n.children : buildNetChildren(rid);
-            return { ...n, expanded: nextExpanded, children };
-          }),
-        );
-        return;
-      }
+    const hasChildren = Array.isArray(node.children) && node.children.length > 0;
+    const expandable = node.kind === "entry" ? hasChildren || Boolean(node.net) : false;
+    if (!expandable) return;
 
-      if (node.net?.role === "body" && node.net?.which === "request") {
-        const rid = node.net.requestId;
-        setNetTree((prev) =>
-          updateNodeById(prev, nodeId, (n) => ({ ...n, expanded: nextExpanded })),
-        );
-        if (!nextExpanded) return;
+    const nextExpanded = !node.expanded;
 
-        const record = netByIdRef.current.get(rid);
-        if (record?.postData) {
-          const { lines, typeHint } = formatResponseBody(record.postData, false);
-          const sliced = lines.slice(0, BODY_LINE_LIMIT);
-          const children: LogNode[] = [
-            { id: newNodeId(), kind: "meta" as const, text: typeHint },
-            ...sliced.map((t) => ({
-              id: newNodeId(),
-              kind: "text" as const,
-              text: t,
-            })),
-          ];
-          if (lines.length > BODY_LINE_LIMIT) {
-            children.push({
-              id: newNodeId(),
-              kind: "meta" as const,
-              text: `… (${lines.length - BODY_LINE_LIMIT} more lines)`,
-            });
-          }
-          setNetTree((prev) =>
-            updateNodeById(prev, nodeId, (n) => ({ ...n, children })),
-          );
-          return;
-        }
-        return;
-      }
-
-      if (node.net?.role === "body") {
-        const rid = node.net.requestId;
-        setNetTree((prev) =>
-          updateNodeById(prev, nodeId, (n) => ({ ...n, expanded: nextExpanded })),
-        );
-        if (!nextExpanded) return;
-
-        const record = netByIdRef.current.get(rid);
-        if (record?.responseBody) {
-          const rb = record.responseBody;
-          const { lines, typeHint } = formatResponseBody(
-            rb.body,
-            rb.base64Encoded,
-          );
-          const sliced = lines.slice(0, BODY_LINE_LIMIT);
-          const children: LogNode[] = [
-            { id: newNodeId(), kind: "meta" as const, text: typeHint },
-            ...sliced.map((t) => ({
-              id: newNodeId(),
-              kind: "text" as const,
-              text: t,
-            })),
-          ];
-          if (lines.length > BODY_LINE_LIMIT) {
-            children.push({
-              id: newNodeId(),
-              kind: "meta" as const,
-              text: `… (${lines.length - BODY_LINE_LIMIT} more lines)`,
-            });
-          }
-          setNetTree((prev) =>
-            updateNodeById(prev, nodeId, (n) => ({ ...n, children })),
-          );
-          return;
-        }
-
-        isExpandingRef.current = true;
-        setNetTree((prev) =>
-          updateNodeById(prev, nodeId, (n) => ({
-            ...n,
-            loading: true,
-            children: [
-              {
-                id: newNodeId(),
-                kind: "meta" as const,
-                text: "(loading response body...)",
-              },
-            ],
-          })),
-        );
-        try {
-          const body = await getResponseBody(rid);
-          upsertNet(rid, { responseBody: body });
-          const { lines, typeHint } = formatResponseBody(
-            body.body,
-            body.base64Encoded,
-          );
-          const sliced = lines.slice(0, BODY_LINE_LIMIT);
-          const children: LogNode[] = [
-            { id: newNodeId(), kind: "meta" as const, text: typeHint },
-            ...sliced.map((t) => ({
-              id: newNodeId(),
-              kind: "text" as const,
-              text: t,
-            })),
-          ];
-          if (lines.length > BODY_LINE_LIMIT) {
-            children.push({
-              id: newNodeId(),
-              kind: "meta" as const,
-              text: `… (${lines.length - BODY_LINE_LIMIT} more lines)`,
-            });
-          }
-          setNetTree((prev) =>
-            updateNodeById(prev, nodeId, (n) => ({
-              ...n,
-              loading: false,
-              children,
-            })),
-          );
-        } catch (err) {
-          setNetTree((prev) =>
-            updateNodeById(prev, nodeId, (n) => ({
-              ...n,
-              loading: false,
-              children: [
-                {
-                  id: newNodeId(),
-                  kind: "meta" as const,
-                  text: `[body] ! ${String(err)}`,
-                },
-              ],
-            })),
-          );
-        } finally {
-          isExpandingRef.current = false;
-        }
-        return;
-      }
-
+    if (node.net?.role === "request") {
+      const rid = node.net.requestId;
       setNetTree((prev) =>
-        updateNodeById(prev, nodeId, (n) => ({ ...n, expanded: nextExpanded })),
-      );
-    },
-    [netTree, flatNet, selectedNetNodeId, buildNetChildren, upsertNet, newNodeId],
-  );
-
-  const collapseNetSelectedRegion = useCallback(() => {
-    if (!flatNet.length) return;
-    const currentId = selectedNetNodeId ?? flatNet[flatNet.length - 1]?.nodeId;
-    if (!currentId) return;
-
-    const current = findNodeById(netTree, currentId);
-    if (current?.expanded) {
-      setNetTree((prev) =>
-        updateNodeById(prev, currentId, (n) => ({ ...n, expanded: false })),
+        updateNodeById(prev, nodeId, (n) => {
+          const already = Array.isArray(n.children) && n.children.length > 0;
+          const children = already ? n.children : buildNetChildren(rid);
+          return { ...n, expanded: nextExpanded, children };
+        }),
       );
       return;
     }
 
-    const flatIndex = flatNet.findIndex((l) => l.nodeId === currentId);
-    if (flatIndex < 0) return;
-    let parentId = flatNet[flatIndex]?.parentId ?? null;
-    while (parentId) {
-      const parentNode = findNodeById(netTree, parentId);
-      if (parentNode?.expanded) {
-        const pid = parentId;
-        setSelectedNetNodeId(pid);
-        setNetTree((prev) =>
-          updateNodeById(prev, pid, (n) => ({ ...n, expanded: false })),
-        );
+    if (node.net?.role === "body" && node.net?.which === "request") {
+      setNodeExpanded(nodeId, nextExpanded);
+      if (!nextExpanded) return;
+
+      const record = netById.get(node.net.requestId);
+      if (record?.postData) {
+        setNodeChildren(nodeId, buildBodyChildren(record.postData, false));
+      }
+      return;
+    }
+
+    if (node.net?.role === "body") {
+      const rid = node.net.requestId;
+      setNodeExpanded(nodeId, nextExpanded);
+      if (!nextExpanded) return;
+
+      const record = netById.get(rid);
+      if (record?.responseBody) {
+        const rb = record.responseBody;
+        setNodeChildren(nodeId, buildBodyChildren(rb.body, rb.base64Encoded));
         return;
       }
-      const parentFlatIndex = flatNet.findIndex((l) => l.nodeId === parentId);
-      parentId =
-        parentFlatIndex >= 0 ? flatNet[parentFlatIndex]!.parentId : null;
+
+      isExpanding = true;
+      setNetTree((prev) =>
+        updateNodeById(prev, nodeId, (n) => ({
+          ...n,
+          loading: true,
+          children: [
+            { id: newNodeId(), kind: "meta" as const, text: "(loading response body...)" },
+          ],
+        })),
+      );
+      try {
+        const body = await getResponseBody(rid);
+        upsertNet(rid, { responseBody: body });
+        setNodeChildren(nodeId, buildBodyChildren(body.body, body.base64Encoded));
+      } catch (err) {
+        setNodeChildren(nodeId, [
+          { id: newNodeId(), kind: "meta" as const, text: `[body] ! ${String(err)}` },
+        ]);
+      } finally {
+        isExpanding = false;
+      }
+      return;
     }
-  }, [netTree, flatNet, selectedNetNodeId]);
+
+    setNodeExpanded(nodeId, nextExpanded);
+  };
+
+  const collapseNetSelectedRegion = () => {
+    const flat = flatNet();
+    const tree = netTree();
+    if (!flat.length) return;
+    const currentId = selectedNetNodeId() ?? flat[flat.length - 1]?.nodeId;
+    if (!currentId) return;
+
+    const current = findNodeById(tree, currentId);
+    if (current?.expanded) {
+      setNodeExpanded(currentId, false);
+      return;
+    }
+
+    const flatIndex = flat.findIndex((l) => l.nodeId === currentId);
+    if (flatIndex < 0) return;
+    let parentId = flat[flatIndex]?.parentId ?? null;
+    while (parentId) {
+      const parentNode = findNodeById(tree, parentId);
+      if (parentNode?.expanded) {
+        setSelectedNetNodeId(parentId);
+        setNodeExpanded(parentId, false);
+        return;
+      }
+      const parentFlatIndex = flat.findIndex((l) => l.nodeId === parentId);
+      parentId = parentFlatIndex >= 0 ? flat[parentFlatIndex]!.parentId : null;
+    }
+  };
 
   return {
     netTree,

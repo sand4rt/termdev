@@ -1,18 +1,18 @@
-import { useState, useCallback, useEffect, useRef } from "react";
+import { createSignal, createEffect, on, onCleanup, onMount, type Accessor, type Setter } from "solid-js";
 import { listTargets } from "../cdp.ts";
 import { pickTargetByQuery } from "../targets.ts";
 import type { CdpTarget } from "../types.ts";
 import { clamp } from "../utils/tree.ts";
 
 export type UseTargetsResult = {
-  targets: CdpTarget[];
-  selectedIndex: number;
-  setSelectedIndex: React.Dispatch<React.SetStateAction<number>>;
-  attachedIndex: number | null;
-  setAttachedIndex: React.Dispatch<React.SetStateAction<number | null>>;
-  status: string;
-  setStatus: React.Dispatch<React.SetStateAction<string>>;
-  host: string;
+  targets: Accessor<CdpTarget[]>;
+  selectedIndex: Accessor<number>;
+  setSelectedIndex: Setter<number>;
+  attachedIndex: Accessor<number | null>;
+  setAttachedIndex: Setter<number | null>;
+  status: Accessor<string>;
+  setStatus: Setter<string>;
+  host: Accessor<string>;
   refreshTargets: (preferIndex?: number) => Promise<void>;
   getAutoAttachTarget: () => { target: CdpTarget; index: number } | null;
 };
@@ -24,131 +24,113 @@ export function useTargets(
   targetQuery: string | undefined,
   onHint: (msg: string) => void,
 ): UseTargetsResult {
-  const [host, setHost] = useState(initialHost);
-  const [targets, setTargets] = useState<CdpTarget[]>([]);
-  const [selectedIndex, setSelectedIndex] = useState(0);
-  const [attachedIndex, setAttachedIndex] = useState<number | null>(null);
-  const [status, setStatus] = useState<string>(`connecting to ${initialHost}:${port}...`);
+  const [host, setHost] = createSignal(initialHost);
+  const [targets, setTargets] = createSignal<CdpTarget[]>([]);
+  const [selectedIndex, setSelectedIndex] = createSignal(0);
+  const [attachedIndex, setAttachedIndex] = createSignal<number | null>(null);
+  const [status, setStatus] = createSignal<string>(`connecting to ${initialHost}:${port}...`);
 
-  const lastFetchErrorRef = useRef<string | null>(null);
-  const hasShownConnectHelpRef = useRef(false);
-  const selectedTargetIdRef = useRef<string | null>(null);
-  const attachedTargetIdRef = useRef<string | null>(null);
+  let lastFetchError: string | null = null;
+  let hasShownConnectHelp = false;
 
-  useEffect(() => {
-    selectedTargetIdRef.current = targets[selectedIndex]?.id ?? null;
-  }, [targets, selectedIndex]);
+  const refreshTargets = async (preferIndex?: number) => {
+    const h = host();
+    setStatus(`fetching targets from ${h}:${port} ...`);
 
-  useEffect(() => {
-    attachedTargetIdRef.current =
-      attachedIndex == null ? null : (targets[attachedIndex]?.id ?? null);
-  }, [targets, attachedIndex]);
+    const prevSelectedId = targets()[selectedIndex()]?.id ?? null;
+    const prevAttachedIndex = attachedIndex();
+    const prevAttachedId =
+      prevAttachedIndex == null ? null : (targets()[prevAttachedIndex]?.id ?? null);
 
-  const refreshTargets = useCallback(
-    async (preferIndex?: number) => {
-      setStatus(`fetching targets from ${host}:${port} ...`);
+    try {
+      const t = await listTargets({ host: h, port });
+      setTargets(t);
 
-      const fetch = async (h: string) => {
-        return await listTargets({ host: h, port });
-      };
+      const selectedById =
+        prevSelectedId != null ? t.findIndex((x) => x.id === prevSelectedId) : -1;
+      const attachedById =
+        prevAttachedId != null ? t.findIndex((x) => x.id === prevAttachedId) : -1;
 
-      try {
-        const t = await fetch(host);
-        setTargets(t);
-        const prevSelectedId = selectedTargetIdRef.current;
-        const prevAttachedId = attachedTargetIdRef.current;
+      const idxRaw =
+        selectedById >= 0
+          ? selectedById
+          : typeof preferIndex === "number"
+            ? preferIndex
+            : selectedIndex();
+      setSelectedIndex(clamp(idxRaw, 0, Math.max(0, t.length - 1)));
 
-        const selectedById =
-          prevSelectedId != null
-            ? t.findIndex((x) => x.id === prevSelectedId)
-            : -1;
-        const attachedById =
-          prevAttachedId != null
-            ? t.findIndex((x) => x.id === prevAttachedId)
-            : -1;
+      setAttachedIndex(attachedById >= 0 ? attachedById : null);
+      lastFetchError = null;
+      setStatus(`targets: ${t.length}  |  ${h}:${port}`);
+      return;
+    } catch (err) {
+      const firstErr = String(err);
 
-        const idxRaw =
-          selectedById >= 0
-            ? selectedById
-            : typeof preferIndex === "number"
-              ? preferIndex
-              : selectedIndex;
-        const idx = clamp(idxRaw, 0, Math.max(0, t.length - 1));
-        setSelectedIndex(idx);
-
-        setAttachedIndex(attachedById >= 0 ? attachedById : null);
-        lastFetchErrorRef.current = null;
-        setStatus(`targets: ${t.length}  |  ${host}:${port}`);
-        return;
-      } catch (err) {
-        const firstErr = String(err);
-
-        if (host === "localhost") {
-          try {
-            const t = await fetch("127.0.0.1");
-            setHost("127.0.0.1");
-            setTargets(t);
-            const idx = clamp(
-              typeof preferIndex === "number" ? preferIndex : selectedIndex,
+      if (h === "localhost") {
+        try {
+          const t = await listTargets({ host: "127.0.0.1", port });
+          setHost("127.0.0.1");
+          setTargets(t);
+          setSelectedIndex(
+            clamp(
+              typeof preferIndex === "number" ? preferIndex : selectedIndex(),
               0,
               Math.max(0, t.length - 1),
-            );
-            setSelectedIndex(idx);
-            onHint("[hint] localhost failed; switched host to 127.0.0.1");
-            setStatus(`targets: ${t.length}  |  127.0.0.1:${port}`);
-            return;
-          } catch {
-            // fallthrough
-          }
-        }
-
-        if (lastFetchErrorRef.current !== firstErr) {
-          onHint(firstErr);
-          lastFetchErrorRef.current = firstErr;
-        }
-        setTargets([]);
-        setStatus(`failed to fetch targets from ${host}:${port}`);
-
-        if (!hasShownConnectHelpRef.current) {
-          hasShownConnectHelpRef.current = true;
-          onHint(
-            [
-              "[hint] Start Chrome with remote debugging enabled:",
-              '  open -na "Google Chrome" --args --remote-debugging-port=9222 --user-data-dir=/tmp/chrome-cdp',
-              "[hint] Verify endpoint:",
-              `  curl http://${host}:${port}/json/list`,
-            ].join("\n"),
+            ),
           );
+          onHint("[hint] localhost failed; switched host to 127.0.0.1");
+          setStatus(`targets: ${t.length}  |  127.0.0.1:${port}`);
+          return;
+        } catch {
+          // fallthrough
         }
       }
-    },
-    [host, port, selectedIndex, onHint],
-  );
 
-  const getAutoAttachTarget = useCallback(() => {
-    if (!targetQuery || !targets.length) return null;
-    const picked = pickTargetByQuery(targets, targetQuery);
+      if (lastFetchError !== firstErr) {
+        onHint(firstErr);
+        lastFetchError = firstErr;
+      }
+      setTargets([]);
+      setStatus(`failed to fetch targets from ${h}:${port}`);
+
+      if (!hasShownConnectHelp) {
+        hasShownConnectHelp = true;
+        onHint(
+          [
+            "[hint] Start Chrome with remote debugging enabled:",
+            '  open -na "Google Chrome" --args --remote-debugging-port=9222 --user-data-dir=/tmp/chrome-cdp',
+            "[hint] Verify endpoint:",
+            `  curl http://${h}:${port}/json/list`,
+          ].join("\n"),
+        );
+      }
+    }
+  };
+
+  const getAutoAttachTarget = () => {
+    const t = targets();
+    if (!targetQuery || !t.length) return null;
+    const picked = pickTargetByQuery(t, targetQuery);
     if (picked.target && picked.index >= 0) {
       return { target: picked.target, index: picked.index };
     }
     return null;
-  }, [targets, targetQuery]);
+  };
 
-  useEffect(() => {
+  onMount(() => {
     void refreshTargets();
-  }, []);
+    if (pollMs > 0) {
+      const id = setInterval(() => void refreshTargets(), pollMs);
+      onCleanup(() => clearInterval(id));
+    }
+  });
 
-  useEffect(() => {
-    if (!pollMs || pollMs <= 0) return;
-    const id = setInterval(() => {
-      void refreshTargets();
-    }, pollMs);
-    return () => clearInterval(id);
-  }, [pollMs, refreshTargets]);
-
-  useEffect(() => {
-    setSelectedIndex((i) => clamp(i, 0, Math.max(0, targets.length - 1)));
-  }, [targets.length]);
+  createEffect(
+    on(
+      () => targets().length,
+      (len) => setSelectedIndex((i) => clamp(i, 0, Math.max(0, len - 1))),
+    ),
+  );
 
   return {
     targets,
