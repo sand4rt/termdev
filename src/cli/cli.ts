@@ -7,6 +7,8 @@ export type CliOptions = {
   network: boolean;
   pollMs: number;
   sidebar: boolean;
+  panel?: string;
+  inspect?: { x: number; y: number };
   plugins: string[];
   help: boolean;
 };
@@ -26,6 +28,8 @@ Options:
   --network             Also show basic Network events
   --poll <ms>           Auto refresh targets every N ms (default: 2000, 0 disables)
   --no-sidebar          Start with the Targets sidebar hidden
+  --panel <name>        Panel to show after attaching (e.g. console, network, elements)
+  --inspect <x>,<y>     Select the element at viewport CSS pixel x,y in Elements
   --plugin <path>       Load a plugin module (repeatable; adds to config "plugins")
   --help, -h            Show help
 
@@ -85,6 +89,22 @@ export function parseCli(argv: string[], defaults: Partial<CliOptions> = {}): Cl
 
     if (cur === "--no-sidebar") {
       opts.sidebar = false;
+      continue;
+    }
+
+    if (cur === "--panel") {
+      const v = args.shift();
+      if (!v) throw new Error("--panel requires a value");
+      opts.panel = v;
+      continue;
+    }
+
+    if (cur === "--inspect") {
+      const v = args.shift();
+      if (!v) throw new Error("--inspect requires x,y");
+      const [x, y] = v.split(",").map(Number);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error(`Invalid --inspect: ${v}`);
+      opts.inspect = { x: x!, y: y! };
       continue;
     }
 

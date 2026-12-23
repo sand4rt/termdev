@@ -41,6 +41,8 @@ type RuntimeOptions = {
   pollMs: number;
   targetQuery?: string;
   sidebar?: boolean;
+  panel?: string;
+  inspect?: { x: number; y: number };
   plugins?: PluginSpec[];
 };
 
@@ -131,7 +133,7 @@ export function App(props: AppProps) {
   const builtins: Plugin[] = [
     createConsolePlugin({ logs, page: visibleLines, setStatus }),
     createNetworkPlugin({ page: visibleLines, webSockets: opts.network, setStatus }),
-    createElementsPlugin({ page: visibleLines, setStatus }),
+    createElementsPlugin({ page: visibleLines, setStatus, inspect: opts.inspect }),
     createApplicationPlugin({ page: visibleLines, setStatus }),
   ];
   for (const p of builtins) activate(p);
@@ -169,6 +171,20 @@ export function App(props: AppProps) {
     void detach().finally(() => renderer.destroy());
   };
 
+  // The requested --panel (or Elements for --inspect) is shown on the first attach only.
+  let initialPanelPending = true;
+  const initialPanel = (): string | undefined => {
+    if (!initialPanelPending) return undefined;
+    initialPanelPending = false;
+    const want = (opts.panel ?? (opts.inspect ? "elements" : undefined))?.toLowerCase();
+    if (!want) return undefined;
+    const match = wb
+      .panels()
+      .find((p) => [p.id, p.pluginId, p.title, p.key].some((n) => n?.toLowerCase() === want));
+    if (!match) logText(`[panel] no panel named: ${opts.panel}`);
+    return match?.id;
+  };
+
   const attachByIndex = async (index: number) => {
     if (isAttaching) return;
     isAttaching = true;
@@ -194,7 +210,7 @@ export function App(props: AppProps) {
       setStatus(`attached: ${title}  |  ${host()}:${opts.port}`);
       setSidebarVisible(false);
       setFocus("main");
-      wb.selectPanel("logs.main");
+      wb.selectPanel(initialPanel() ?? "logs.main");
     } finally {
       isAttaching = false;
     }
@@ -597,6 +613,8 @@ export async function runTui(opts: CliOptions): Promise<void> {
           pollMs: opts.pollMs,
           targetQuery: opts.targetQuery,
           sidebar: opts.sidebar,
+          panel: opts.panel,
+          inspect: opts.inspect,
           plugins: opts.plugins,
         }}
       />

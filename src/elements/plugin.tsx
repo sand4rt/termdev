@@ -6,6 +6,7 @@ import { definePlugin } from "../plugins/api.ts";
 import { keepSelectionVisible } from "../plugins/keepSelectionVisible.ts";
 import { ElementsPanel, handleElementsKey } from "./Elements.tsx";
 import { useDomTree, parseDomLineId } from "./dom.ts";
+import { nodeAtLocation } from "./inspect.ts";
 import {
   wireDom,
   getDocument,
@@ -18,6 +19,7 @@ import {
 export function createElementsPlugin(deps: {
   page: Accessor<number>;
   setStatus: (s: string) => void;
+  inspect?: { x: number; y: number };
 }) {
   return definePlugin({
     id: "elements",
@@ -37,6 +39,20 @@ export function createElementsPlugin(deps: {
           await dom.loadDocument(api);
         } catch (err) {
           if (c === client()) host.log(`[dom] ! ${String(err)}`);
+        }
+      };
+
+      // --inspect selects the element at that point once, on the first attached target.
+      let pendingInspect = deps.inspect;
+      const inspectInitial = async (c: Client) => {
+        const at = pendingInspect;
+        if (!at || c !== client()) return;
+        pendingInspect = undefined;
+        try {
+          const id = await nodeAtLocation(c, at.x, at.y);
+          if (id == null || !dom.revealDomNode(id)) deps.setStatus(`no element at ${at.x},${at.y}`);
+        } catch (err) {
+          host.log(`[dom] inspect ! ${String(err)}`);
         }
       };
 
@@ -122,7 +138,7 @@ export function createElementsPlugin(deps: {
           if (ev.type === "documentUpdated") return void reload();
           dom.handleDomEvent(ev);
         });
-        void reload();
+        void reload().then(() => inspectInitial(target.client));
       });
     },
   });
