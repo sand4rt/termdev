@@ -14,6 +14,7 @@ export async function evaluate(client: Client | null, expression: string): Promi
     return await Runtime.evaluate({
       expression,
       awaitPromise: true,
+      includeCommandLineAPI:true,
       returnByValue: false,
     });
   } catch {

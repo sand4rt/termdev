@@ -100,7 +100,10 @@ const HELP_SECTIONS: [string, [string, string][]][] = [
     ["ctrl+h / ctrl+l", "focus left / right pane"],
     ["<leader>e", "toggle sidebar"],
     ["r", "refresh targets"],
-    [":", "eval"],
+    [":", "commands / JS"],
+    ["Space f", "find"],
+    ["gg/G", "first/last"],
+    ["gd", "source"],
     ["d", "detach"],
     ["p", "ping"],
     ["q / esc", "quit"],
@@ -183,6 +186,11 @@ export function handleSearchKey(
 
 /** Index to move to for up/down/page keys, or null if the key is not a movement key. */
 export function movementTarget(key: KeyEvent, input: string, index: number, page: number): number | null {
+  if (input === 'gg') return 0;
+  if (input === 'G') return Number.MAX_SAFE_INTEGER;
+  const counted = /^(\d+)([jkG])$/.exec(input);
+  if (counted) return counted[2] === 'G' ? Number(counted[1])-1 : index + Number(counted[1]) * (counted[2] === 'j' ? 1 : -1);
+  if (key.ctrl && (input === 'u' || input === 'd')) return index + (input === 'u' ? -1 : 1) * Math.max(1, Math.floor(page/2));
   if (key.name === "up" || input === "k") return index - 1;
   if (key.name === "down" || input === "j") return index + 1;
   if (key.name === "pageup" || (key.ctrl && input === "u")) return index - page;

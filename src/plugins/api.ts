@@ -49,6 +49,12 @@ export type ViewProps = {
 };
 
 export type PanelOptions = {
+  /** Location of the selection (zero-based browser coordinates). */
+  sourceLocation?: () => import('../editor.ts').Frame | undefined;
+  commands?: Record<string, (argument: string) => unknown>;
+  /** Searchable items. Selecting an item should reveal it in this panel. */
+  items?: () => { label: string; select: () => void }[];
+  itemIndex?: Accessor<number>;
   /** Local id; registered as `${pluginId}.${id}`. */
   id: string;
   title: string;

@@ -7,6 +7,9 @@ import { SearchInput } from "../Rows.tsx";
 import { NetworkPanel, handleNetworkKey } from "./Network.tsx";
 import { useNetTree } from "./requests.ts";
 import { getResponseBody, wireNetwork } from "./events.ts";
+import { curl } from "./body.ts";
+import { selectedRoot } from "../tree.ts";
+import { edit } from "../editor.ts";
 
 export function createNetworkPlugin(deps: {
   page: Accessor<number>;
@@ -18,12 +21,60 @@ export function createNetworkPlugin(deps: {
     apiVersion: 1,
     activate(host) {
       const net = useNetTree(deps.page);
+      let documentSignal: AbortSignal | undefined;
+      function selected() {
+        const root = selectedRoot(net.flatNet(), net.selectedNetIndex(), net.netTree());
+        const request = net.getNetRecord(root?.net?.requestId ?? "");
+        if (!request) throw Error("Select a request");
+        return request;
+      }
       const panel = host.panels.register({
         id: "main",
         title: "Network",
         icon: ICONS.network,
         color: COLORS.magentaBright,
         key: "n",
+        itemIndex: net.selectedNetIndex,
+        sourceLocation: () => selected().frame,
+        items: () =>
+          net.flatNet().map((line) => ({
+            label: line.text,
+            select: () => {
+              net.setFollowNetTail(false);
+              net.setSelectedNetNodeId(line.nodeId);
+            },
+          })),
+        commands: {
+          resend: async () => {
+            const req = selected(),
+              signal = documentSignal,
+              c = client;
+            if (!signal || !c) throw Error("No document");
+            const contentType = Object.entries(req.requestHeaders ?? {}).find(
+              ([k]) => k.toLowerCase() === "content-type",
+            )?.[1];
+            const draft = await edit(
+              JSON.stringify({ url: req.url, method: req.method, contentType, body: req.postData }, null, 2),
+              "json",
+              signal,
+            );
+            if (signal.aborted || !draft) return;
+            const { url, method, body, contentType: type } = JSON.parse(draft);
+            const result = await c.Runtime.evaluate({
+              expression: `fetch(${JSON.stringify(url)},${JSON.stringify({ method, body, headers: type ? { "Content-Type": type } : {}, credentials: "omit", mode: "same-origin", redirect: "error" })}).then(r=>r.status)`,
+              awaitPromise: true,
+              returnByValue: true,
+            });
+            if (result.exceptionDetails)
+              throw Error(result.exceptionDetails.exception?.description ?? "Request failed");
+          },
+          clear: net.clearNetwork,
+          filter: net.setNetSearchQuery,
+          waterfall: net.toggleWaterfall,
+          curl: () => host.copy(curl(selected()), "cURL"),
+          url: () => host.copy(selected().url ?? "", "URL"),
+          response: async () => host.copy((await getResponseBody(client, selected().requestId)).body, "response"),
+        },
         hints: ["j/k select", "z expand", "/ filter", "c clear", "f follow"],
         capturesInput: net.netSearchOpen,
         range: () => ({
@@ -33,9 +84,7 @@ export function createNetworkPlugin(deps: {
           follow: net.followNetTail(),
         }),
         footer: () =>
-          net.netSearchOpen() && (
-            <SearchInput value={net.netSearchQuery()} onInput={net.setNetSearchQuery} />
-          ),
+          net.netSearchOpen() && <SearchInput value={net.netSearchQuery()} onInput={net.setNetSearchQuery} />,
         view: (props) => (
           <NetworkPanel
             net={net}
@@ -65,6 +114,10 @@ export function createNetworkPlugin(deps: {
       let client: Parameters<typeof getResponseBody>[0] = null;
       // Requests keep being recorded while another panel is visible.
       host.onTarget((target) => {
+        target.onDocument((doc) => {
+          documentSignal = doc.signal;
+        });
+        net.clearNetwork();
         client = target.client;
         target.signal.addEventListener("abort", () => (client = null), { once: true });
         const live = () => !target.signal.aborted;

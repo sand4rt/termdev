@@ -1,4 +1,4 @@
-import { createEffect, createSignal, on, type Accessor } from "solid-js";
+import { createEffect, createSignal, on, onCleanup, type Accessor } from "solid-js";
 import type { Client } from "chrome-remote-interface";
 
 import { ICONS, COLORS } from "../theme.ts";
@@ -8,10 +8,9 @@ import { ApplicationPanel, handleApplicationKey } from "./Application.tsx";
 import { useApplication } from "./tree.ts";
 import { createApplicationSources, DEFAULT_EXPANDED } from "./sources.ts";
 
-export function createApplicationPlugin(deps: {
-  page: Accessor<number>;
-  setStatus: (s: string) => void;
-}) {
+const COOKIE_POLL_MS = 2000;
+
+export function createApplicationPlugin(deps: { page: Accessor<number>; setStatus: (s: string) => void }) {
   return definePlugin({
     id: "application",
     apiVersion: 1,
@@ -31,6 +30,16 @@ export function createApplicationPlugin(deps: {
         icon: ICONS.database,
         color: COLORS.greenBright,
         key: "a",
+        itemIndex: app.selectedAppIndex,
+        commands: {
+          set: async (value) => {
+            const node = app.selectedNode();
+            if (!node?.update) throw Error("Select a local or session storage entry");
+            await node.update(value);
+          },
+        },
+        items: () =>
+          app.flatApp().map((line) => ({ label: line.text, select: () => app.setSelectedAppNodeId(line.nodeId) })),
         hints: ["j/k select", "z expand", "Enter run", "x delete", "c reload"],
         range: () => ({
           start: Math.min(app.appScrollTop(), Math.max(0, app.flatApp().length - 1)),
@@ -48,6 +57,7 @@ export function createApplicationPlugin(deps: {
             onClickLine={(id) => {
               props.requestFocus();
               app.setSelectedAppNodeId(id);
+              app.toggleAppExpandSelected();
             }}
           />
         ),
@@ -69,6 +79,12 @@ export function createApplicationPlugin(deps: {
           if (visible && client()) reload();
         }),
       );
+
+      // Cookies set from page scripts (document.cookie) fire no event at all; poll while visible.
+      const poll = setInterval(() => {
+        if (panel.visible() && client()) app.invalidate("storage/cookies");
+      }, COOKIE_POLL_MS);
+      onCleanup(() => clearInterval(poll));
 
       host.onTarget((target) => {
         reset();

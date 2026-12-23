@@ -76,8 +76,12 @@ export type UseDomTreeResult = {
   setDomScrollTop: Setter<number>;
   selectedDomIndex: Accessor<number>;
   hasDomNode: (nodeId: number) => boolean;
+  isElement: (nodeId: number) => boolean;
   /** Expands every ancestor of the node and selects it. */
   revealDomNode: (nodeId: number) => boolean;
+  rootId: Accessor<number|null>;
+  /** Labels like `div#app.card` for element ancestors, nearest first. */
+  ancestorLabels: (nodeId: number) => string[];
   loadDocument: (api: DomApi) => Promise<void>;
   resetDom: () => void;
   handleDomEvent: (ev: DomEvent) => void;
@@ -97,6 +101,16 @@ function formatAttributes(attrs: string[]): string {
     out += value === "" ? ` ${name}` : ` ${name}="${value}"`;
   }
   return out;
+}
+
+export function elementLabel(n: DomNodeRecord): string {
+  let label = n.localName || n.nodeName.toLowerCase();
+  for (let i = 0; i + 1 < n.attributes.length; i += 2) {
+    const value = n.attributes[i + 1]!.trim();
+    if (n.attributes[i] === "id" && value) label += `#${value}`;
+    if (n.attributes[i] === "class" && value) label += value.split(/\s+/).map((c) => `.${c}`).join("");
+  }
+  return label;
 }
 
 export function formatDomNode(n: DomNodeRecord, expanded: boolean, hasChildren: boolean): string {
@@ -414,6 +428,8 @@ export function useDomTree(visibleLines: Accessor<number>): UseDomTreeResult {
     setDomScrollTop,
     selectedDomIndex,
     hasDomNode: (id) => nodes.has(id),
+    isElement: (id) => nodes.get(id)?.nodeType === ELEMENT_NODE,
+    rootId,
     revealDomNode: (id) => {
       if (!nodes.has(id)) return false;
       setExpanded((prev) => {
@@ -424,6 +440,14 @@ export function useDomTree(visibleLines: Accessor<number>): UseDomTreeResult {
       setSelectedDomNodeId(domLineId(id));
       bump();
       return true;
+    },
+    ancestorLabels: (id) => {
+      const out: string[] = [];
+      for (let p = nodes.get(id)?.parentId ?? null; p != null; p = nodes.get(p)?.parentId ?? null) {
+        const n = nodes.get(p);
+        if (n?.nodeType === ELEMENT_NODE) out.push(elementLabel(n));
+      }
+      return out;
     },
     loadDocument,
     resetDom,

@@ -33,7 +33,7 @@ export type UseLogTreeResult = {
   logSearchOpen: Accessor<boolean>;
   setLogSearchOpen: Setter<boolean>;
   appendTextLog: (line: string) => void;
-  appendEntryLog: (label: string, args?: RemoteObject[], timestamp?: number) => void;
+  appendEntryLog: (label: string, args?: RemoteObject[], timestamp?: number, frame?:LogNode['frame']) => void;
   clearLogs: () => void;
   toggleExpandSelected: (getProperties: (objectId: string) => Promise<LogNode[]>) => Promise<void>;
   collapseSelectedRegion: () => void;
@@ -84,17 +84,13 @@ export function useLogTree(visibleLogLines: Accessor<number>): UseLogTreeResult 
 
   createEffect(
     on(
-      [() => flatLogs().length, followTail, visibleLogLines, selectedLogNodeId],
-      ([len, follow, visible, selected]) => {
-        const flat = flatLogs();
+      [flatLogs, followTail, visibleLogLines, selectedLogNodeId],
+      ([flat, follow, visible, selected]) => {
+        const len = flat.length;
         if (!len) {
           setSelectedLogNodeId(null);
           setLogScrollTop(0);
           return;
-        }
-
-        if (!selected) {
-          setSelectedLogNodeId(flat[len - 1]?.nodeId ?? null);
         }
 
         if (follow) {
@@ -103,6 +99,8 @@ export function useLogTree(visibleLogLines: Accessor<number>): UseLogTreeResult 
           return;
         }
 
+        const current = flat[selectedLogIndex()]?.nodeId;
+        if (current && current !== selected) setSelectedLogNodeId(current);
         setLogScrollTop((top) => clamp(top, 0, Math.max(0, len - visible)));
       },
     ),
@@ -137,11 +135,13 @@ export function useLogTree(visibleLogLines: Accessor<number>): UseLogTreeResult 
     label: string,
     args: RemoteObject[] = [],
     timestamp?: number,
+    frame?: LogNode['frame'],
   ) => {
     pushNodes([
       {
         id: newNodeId(),
         kind: "entry" as const,
+        frame,
         label,
         args,
         timestamp,

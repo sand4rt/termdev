@@ -8,6 +8,9 @@ import type { UseLogTreeResult } from "./logs.ts";
 import { ConsolePanel, handleConsoleKey } from "./Console.tsx";
 import { SearchInput } from "../Rows.tsx";
 import { getProperties, wireConsole } from "./events.ts";
+import { editor, source, edit } from "../editor.ts";
+import { runEval } from "./eval.ts";
+import { selectedRoot } from "../tree.ts";
 
 export function createConsolePlugin(deps: {
   logs: UseLogTreeResult;
@@ -19,12 +22,46 @@ export function createConsolePlugin(deps: {
     id: "logs",
     apiVersion: 1,
     activate(host) {
+      let documentSignal: AbortSignal | undefined;
       const panel = host.panels.register({
         id: "main",
         title: "Logs",
         icon: ICONS.list,
         color: COLORS.yellowBright,
         key: "l",
+        itemIndex: logs.selectedLogIndex,
+        sourceLocation: () => selectedRoot(logs.flatLogs(), logs.selectedLogIndex(), logs.logTree())?.frame,
+        items: () =>
+          logs.flatLogs().map((line) => ({
+            label: line.text,
+            select: () => {
+              logs.setFollowTail(false);
+              logs.setSelectedLogNodeId(line.nodeId);
+            },
+          })),
+        commands: {
+          scratch: async (expr) => {
+            const signal = documentSignal;
+            if (!signal) throw Error("No document");
+            const result = await edit(expr, "js", signal);
+            if (result && !signal.aborted) await runEval(client, result, logs);
+          },
+          filter: logs.setLogSearchQuery,
+          quickfix: async () => {
+            const errors = logs
+              .logTree()
+              .filter((n) => n.frame && /exception|console\.error/.test(n.label ?? ""))
+              .slice(-100);
+            const items = await Promise.all(
+              errors.map((n) =>
+                source(n.frame, String(n.args?.[0]?.description ?? n.args?.[0]?.value ?? n.label).split("\n")[0]).catch(
+                  () => null,
+                ),
+              ),
+            );
+            await editor("quickfix", items.filter(Boolean));
+          },
+        },
         hints: ["j/k select", "z expand", "/ filter", "c clear", "f follow"],
         capturesInput: logs.logSearchOpen,
         range: () => ({
@@ -34,9 +71,7 @@ export function createConsolePlugin(deps: {
           follow: logs.followTail(),
         }),
         footer: () =>
-          logs.logSearchOpen() && (
-            <SearchInput value={logs.logSearchQuery()} onInput={logs.setLogSearchQuery} />
-          ),
+          logs.logSearchOpen() && <SearchInput value={logs.logSearchQuery()} onInput={logs.setLogSearchQuery} />,
         view: (props) => (
           <ConsolePanel
             logs={logs}
@@ -61,23 +96,20 @@ export function createConsolePlugin(deps: {
           }),
       });
 
-      keepSelectionVisible(
-        panel,
-        () => logs.flatLogs().length,
-        logs.selectedLogIndex,
-        deps.page,
-        logs.setLogScrollTop,
-      );
+      keepSelectionVisible(panel, () => logs.flatLogs().length, logs.selectedLogIndex, deps.page, logs.setLogScrollTop);
 
       let client: Parameters<typeof getProperties>[0] = null;
       host.onTarget((target) => {
+        target.onDocument((doc) => {
+          documentSignal = doc.signal;
+        });
         client = target.client;
         target.signal.addEventListener("abort", () => (client = null), { once: true });
         wireConsole(target.client, {
-          onLog: (label, args, timestamp) => {
+          onLog: (label, args, timestamp, frame) => {
             if (target.signal.aborted) return;
             const time = formatTime(timestamp ?? Date.now());
-            logs.appendEntryLog(`[${time}] ${label}`, args, timestamp);
+            logs.appendEntryLog(`[${time}] ${label}`, args, timestamp, frame);
           },
           onTextLog: (text) => {
             if (!target.signal.aborted) host.log(text);

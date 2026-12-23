@@ -1,20 +1,8 @@
-import {
-  createSignal,
-  createMemo,
-  createEffect,
-  on,
-  type Accessor,
-  type Setter,
-} from "solid-js";
+import { createSignal, createMemo, createEffect, on, type Accessor, type Setter } from "solid-js";
 import type { LogNode, FlatLogLine } from "../tree.ts";
-import { formatResponseBody, type NetRecord } from "./body.ts";
+import { formatResponseBody, matchesRequest, duration, type NetRecord } from "./body.ts";
 import { formatTime } from "../format.ts";
-import {
-  clamp,
-  flattenLogTree,
-  updateNodeById,
-  findNodeById,
-} from "../tree.ts";
+import { clamp, flattenLogTree, updateNodeById, findNodeById } from "../tree.ts";
 import { NET_MAX_ITEMS, HEADER_LIMIT, BODY_LINE_LIMIT } from "../theme.ts";
 
 export type UseNetTreeResult = {
@@ -32,6 +20,7 @@ export type UseNetTreeResult = {
   netSearchOpen: Accessor<boolean>;
   setNetSearchOpen: Setter<boolean>;
   clearNetwork: () => void;
+  toggleWaterfall: () => void;
   upsertNet: (rid: string, patch: Partial<NetRecord>) => void;
   ensureNetRequestNode: (rid: string) => void;
   updateNetNodeLabel: (rid: string) => void;
@@ -63,11 +52,34 @@ export function useNetTree(visibleLogLines: Accessor<number>): UseNetTreeResult 
 
     return tree.filter((n) => {
       const hay = `${n.label ?? ""} ${n.text ?? ""}`.toLowerCase();
-      return hay.includes(q);
+      return matchesRequest(netById.get(n.net?.requestId ?? ""), hay, q);
     });
   });
 
-  const flatNet = createMemo(() => flattenLogTree(filteredNetTree()));
+  const [waterfall, setWaterfall] = createSignal(false);
+  const flatNet = createMemo(() => {
+    const nodes = filteredNetTree();
+    if (!waterfall()) return flattenLogTree(nodes);
+    const records = nodes.map((n) => netById.get(n.net?.requestId ?? ""));
+    let start = Infinity,
+      end = -Infinity;
+    for (const r of records) {
+      if (r?.startTimestamp == null) continue;
+      start = Math.min(start, r.startTimestamp);
+      end = Math.max(end, r.endTimestamp ?? r.startTimestamp);
+    }
+    const scale = 18 / Math.max(0.001, end - start);
+    return flattenLogTree(
+      nodes.map((n, i) => {
+        const r = records[i];
+        if (r?.startTimestamp == null) return n;
+        const offset = Math.min(17, Math.floor((r.startTimestamp - start) * scale));
+        const width = Math.max(1, Math.ceil(((r.endTimestamp ?? end) - start) * scale) - offset);
+        const bar = (" ".repeat(offset) + (r.endTimestamp ? "━" : "┄").repeat(width)).padEnd(18);
+        return { ...n, label: `│${bar}│ ${n.label}` };
+      }),
+    );
+  });
 
   const selectedNetIndex = createMemo(() => {
     const flat = flatNet();
@@ -80,17 +92,13 @@ export function useNetTree(visibleLogLines: Accessor<number>): UseNetTreeResult 
 
   createEffect(
     on(
-      [() => flatNet().length, followNetTail, visibleLogLines, selectedNetNodeId],
-      ([len, follow, visible, selected]) => {
-        const flat = flatNet();
+      [flatNet, followNetTail, visibleLogLines, selectedNetNodeId],
+      ([flat, follow, visible, selected]) => {
+        const len = flat.length;
         if (!len) {
           setSelectedNetNodeId(null);
           setNetScrollTop(0);
           return;
-        }
-
-        if (!selected) {
-          setSelectedNetNodeId(flat[len - 1]?.nodeId ?? null);
         }
 
         if (follow) {
@@ -99,6 +107,9 @@ export function useNetTree(visibleLogLines: Accessor<number>): UseNetTreeResult 
           return;
         }
 
+        // Filtering can replace the entire result set without changing its length.
+        const current = flat[selectedNetIndex()]?.nodeId;
+        if (current && current !== selected) setSelectedNetNodeId(current);
         setNetScrollTop((top) => clamp(top, 0, Math.max(0, len - visible)));
       },
     ),
@@ -119,16 +130,13 @@ export function useNetTree(visibleLogLines: Accessor<number>): UseNetTreeResult 
 
   const getNetLabel = (rid: string) => {
     const r = netById.get(rid);
-    const time = formatTime(r?.startTimestamp ?? Date.now());
+    const time = formatTime(r?.wallTime != null ? r.wallTime * 1000 : Date.now());
     const method = r?.method ?? "";
     const url = r?.url ?? "";
     const status = typeof r?.status === "number" ? r.status : undefined;
-    const tail = r?.errorText
-      ? ` ✖ ${r.errorText}`
-      : status != null
-        ? ` ${status}`
-        : "";
-    return `[${time}] ${method} ${url}${tail}`.trimEnd();
+    const tail = r?.errorText ? ` ✖ ${r.errorText}` : status != null ? ` ${status}` : "";
+    const ms = duration(r);
+    return `[${time}] ${method} ${url}${tail}${ms != null ? ` ${ms}ms` : ""}`.trimEnd();
   };
 
   const buildHeadersChildren = (headers?: Record<string, string>) => {
@@ -147,8 +155,7 @@ export function useNetTree(visibleLogLines: Accessor<number>): UseNetTreeResult 
         text: `… (${entries.length - HEADER_LIMIT} more headers)`,
       });
     }
-    if (children.length === 0)
-      children.push({ id: newNodeId(), kind: "meta" as const, text: "(no headers)" });
+    if (children.length === 0) children.push({ id: newNodeId(), kind: "meta" as const, text: "(no headers)" });
     return children;
   };
 
@@ -162,9 +169,22 @@ export function useNetTree(visibleLogLines: Accessor<number>): UseNetTreeResult 
     const r = netById.get(rid);
     const meta: LogNode[] = [];
     if (r?.type) meta.push(textNode(`type: ${r.type}`));
+    if (r?.timing) {
+      const parts = [];
+      for (const [label, a, b] of [
+        ["dns", "dnsStart", "dnsEnd"],
+        ["connect", "connectStart", "connectEnd"],
+        ["tls", "sslStart", "sslEnd"],
+        ["wait", "sendEnd", "receiveHeadersStart"],
+      ] as const) {
+        const from = r.timing[a],
+          to = r.timing[b];
+        if (from != null && to != null && from >= 0 && to >= from) parts.push(`${label} ${(to - from).toFixed(1)}ms`);
+      }
+      if (parts.length) meta.push(textNode(parts.join("  ")));
+    }
     if (r?.initiator) meta.push(textNode(`initiator: ${r.initiator}`));
-    if (typeof r?.encodedDataLength === "number")
-      meta.push(textNode(`bytes: ${r.encodedDataLength}`));
+    if (typeof r?.encodedDataLength === "number") meta.push(textNode(`bytes: ${r.encodedDataLength}`));
 
     const reqHeadersNode: LogNode = {
       id: `net:${rid}:reqHeaders`,
@@ -303,9 +323,7 @@ export function useNetTree(visibleLogLines: Accessor<number>): UseNetTreeResult 
     setNetTree((prev) => updateNodeById(prev, nodeId, (n) => ({ ...n, expanded })));
 
   const setNodeChildren = (nodeId: string, children: LogNode[]) =>
-    setNetTree((prev) =>
-      updateNodeById(prev, nodeId, (n) => ({ ...n, loading: false, children })),
-    );
+    setNetTree((prev) => updateNodeById(prev, nodeId, (n) => ({ ...n, loading: false, children })));
 
   const toggleNetExpandSelected = async (
     getResponseBody: (requestId: string) => Promise<{ body: string; base64Encoded: boolean }>,
@@ -365,9 +383,7 @@ export function useNetTree(visibleLogLines: Accessor<number>): UseNetTreeResult 
         updateNodeById(prev, nodeId, (n) => ({
           ...n,
           loading: true,
-          children: [
-            { id: newNodeId(), kind: "meta" as const, text: "(loading response body...)" },
-          ],
+          children: [{ id: newNodeId(), kind: "meta" as const, text: "(loading response body...)" }],
         })),
       );
       try {
@@ -375,9 +391,7 @@ export function useNetTree(visibleLogLines: Accessor<number>): UseNetTreeResult 
         upsertNet(rid, { responseBody: body });
         setNodeChildren(nodeId, buildBodyChildren(body.body, body.base64Encoded));
       } catch (err) {
-        setNodeChildren(nodeId, [
-          { id: newNodeId(), kind: "meta" as const, text: `[body] ! ${String(err)}` },
-        ]);
+        setNodeChildren(nodeId, [{ id: newNodeId(), kind: "meta" as const, text: `[body] ! ${String(err)}` }]);
       } finally {
         isExpanding = false;
       }
@@ -430,6 +444,7 @@ export function useNetTree(visibleLogLines: Accessor<number>): UseNetTreeResult 
     netSearchOpen,
     setNetSearchOpen,
     clearNetwork,
+    toggleWaterfall: () => setWaterfall((v) => !v),
     upsertNet,
     ensureNetRequestNode,
     updateNetNodeLabel,

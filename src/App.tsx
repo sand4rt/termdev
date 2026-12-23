@@ -1,17 +1,26 @@
-import { createSignal, createMemo, createEffect, on, getOwner, runWithOwner, onMount, untrack, For, Show } from "solid-js";
-import { createCliRenderer, TextAttributes, type KeyEvent } from "@opentui/core";
 import {
-  render,
-  useKeyboard,
-  useRenderer,
-  useTerminalDimensions,
-} from "@opentui/solid";
+  createSignal,
+  createMemo,
+  createEffect,
+  on,
+  getOwner,
+  runWithOwner,
+  onMount,
+  untrack,
+  For,
+  Show,
+} from "solid-js";
+import { createCliRenderer, TextAttributes, type KeyEvent } from "@opentui/core";
+import { render, useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/solid";
 
 import type { CliOptions } from "./cli/cli.ts";
 import { formatTime } from "./format.ts";
 import { useSession } from "./session.ts";
 import { useClipboard } from "./clipboard.ts";
-import { hintKey, HelpDialog } from "./Rows.tsx";
+import { hintKey, HelpDialog, movementTarget } from "./Rows.tsx";
+import { browserCommands, fuzzy } from "./commands.ts";
+import { editor, source } from "./editor.ts";
+import { monitor } from "./monitor.ts";
 import { clamp, truncate } from "./tree.ts";
 import { COLORS, ICONS, KEYBINDS } from "./theme.ts";
 import { matchCombo, type KeybindAction } from "./keybinds.ts";
@@ -28,7 +37,13 @@ import { createNetworkPlugin } from "./network/plugin.tsx";
 import { createElementsPlugin } from "./elements/plugin.tsx";
 import { createApplicationPlugin } from "./application/plugin.tsx";
 
-import { createWorkbench, TARGETS_SIDEBAR, type OpenDialog, type RegisteredPanel, type RegisteredSidebar } from "./plugins/workbench.ts";
+import {
+  createWorkbench,
+  TARGETS_SIDEBAR,
+  type OpenDialog,
+  type RegisteredPanel,
+  type RegisteredSidebar,
+} from "./plugins/workbench.ts";
 import { loadPlugin, type PluginSpec } from "./plugins/load.ts";
 import type { Plugin, ViewProps } from "./plugins/api.ts";
 
@@ -70,20 +85,16 @@ export function App(props: AppProps) {
   const [targetScrollTop, setTargetScrollTop] = createSignal(0);
   const [sidebarVisible, setSidebarVisible] = createSignal(opts.sidebar !== false);
   // Inner width of the main panel: minus the sidebar and the main box's paddingX={1}.
-  const panelColumns = () =>
-    Math.max(10, columns() - (sidebarVisible() ? Math.floor(columns() * 0.33) : 0) - 2);
+  const panelColumns = () => Math.max(10, columns() - (sidebarVisible() ? Math.floor(columns() * 0.33) : 0) - 2);
 
   let leaderPending = false;
   let isAttaching = false;
 
   const mainHeight = () => Math.max(1, safeRows());
   const panelInnerHeight = () => Math.max(3, mainHeight() - 2);
-  const footerRows = () =>
-    evalOpen() ? 2 : wb.activePanel()?.capturesInput?.() || wb.statusItems().length ? 1 : 0;
-  const visibleLines = () =>
-    Math.max(3, panelInnerHeight() - 1 - footerRows());
-  const visibleTargetItems = () =>
-    Math.max(1, Math.floor((panelInnerHeight() - 1) / TARGET_LINES_PER_ITEM));
+  const footerRows = () => (evalOpen() ? 2 : wb.activePanel()?.capturesInput?.() || wb.statusItems().length ? 1 : 0);
+  const visibleLines = () => Math.max(3, panelInnerHeight() - 1 - footerRows());
+  const visibleTargetItems = () => Math.max(1, Math.floor((panelInnerHeight() - 1) / TARGET_LINES_PER_ITEM));
 
   const logs = useLogTree(visibleLines);
   const { copyToClipboard } = useClipboard();
@@ -98,13 +109,7 @@ export function App(props: AppProps) {
     host,
     refreshTargets,
     getAutoAttachTarget,
-  } = useBrowserTabs(
-    opts.host,
-    opts.port,
-    opts.pollMs,
-    opts.targetQuery,
-    logs.appendTextLog,
-  );
+  } = useBrowserTabs(opts.host, opts.port, opts.pollMs, opts.targetQuery, logs.appendTextLog);
 
   const logText = (text: string) => {
     logs.appendTextLog(`[${formatTime(Date.now())}] ${text}`);
@@ -135,6 +140,7 @@ export function App(props: AppProps) {
     createNetworkPlugin({ page: visibleLines, webSockets: opts.network, setStatus }),
     createElementsPlugin({ page: visibleLines, setStatus, inspect: opts.inspect }),
     createApplicationPlugin({ page: visibleLines, setStatus }),
+    monitor,
   ];
   for (const p of builtins) activate(p);
 
@@ -178,9 +184,7 @@ export function App(props: AppProps) {
     initialPanelPending = false;
     const want = (opts.panel ?? (opts.inspect ? "elements" : undefined))?.toLowerCase();
     if (!want) return undefined;
-    const match = wb
-      .panels()
-      .find((p) => [p.id, p.pluginId, p.title, p.key].some((n) => n?.toLowerCase() === want));
+    const match = wb.panels().find((p) => [p.id, p.pluginId, p.title, p.key].some((n) => n?.toLowerCase() === want));
     if (!match) logText(`[panel] no panel named: ${opts.panel}`);
     return match?.id;
   };
@@ -225,36 +229,139 @@ export function App(props: AppProps) {
 
   const hasTargets = createMemo(() => targets().length > 0);
   createEffect(
-    on(
-      hasTargets,
-      (hasTargets) => {
-        if (!opts.targetQuery || !hasTargets) return;
-        const picked = getAutoAttachTarget();
-        if (picked) {
-          setSelectedIndex(picked.index);
-          void attachByIndex(picked.index);
-        } else {
-          logs.appendTextLog(`[auto-attach] no match for: ${opts.targetQuery}`);
-        }
-      },
-    ),
+    on(hasTargets, (hasTargets) => {
+      if (!opts.targetQuery || !hasTargets) return;
+      const picked = getAutoAttachTarget();
+      if (picked) {
+        setSelectedIndex(picked.index);
+        void attachByIndex(picked.index);
+      } else {
+        logs.appendTextLog(`[auto-attach] no match for: ${opts.targetQuery}`);
+      }
+    }),
   );
 
   createEffect(
-    on(
-      [selectedIndex, () => targets().length, visibleTargetItems],
-      ([sel, len, visible]) => {
-        setTargetScrollTop((top) => {
-          const curTop = clamp(top, 0, Math.max(0, len - visible));
-          if (sel < curTop) return sel;
-          if (sel >= curTop + visible) return sel - visible + 1;
-          return curTop;
-        });
-      },
-    ),
+    on([selectedIndex, () => targets().length, visibleTargetItems], ([sel, len, visible]) => {
+      setTargetScrollTop((top) => {
+        const curTop = clamp(top, 0, Math.max(0, len - visible));
+        if (sel < curTop) return sel;
+        if (sel >= curTop + visible) return sel - visible + 1;
+        return curTop;
+      });
+    }),
   );
 
   const activePanel = wb.activePanel;
+  type Jump = () => void;
+  const marks = new Map<string, Jump>();
+  const back: Jump[] = [],
+    forward: Jump[] = [];
+  wb.createHost("navigation").onTarget((target) => {
+    target.signal.addEventListener(
+      "abort",
+      () => {
+        marks.clear();
+        back.length = forward.length = 0;
+      },
+      { once: true },
+    );
+  });
+  function position(): Jump | undefined {
+    const p = activePanel();
+    if (!p) return;
+    const item = p.items?.()[p.itemIndex?.() ?? -1];
+    return () => {
+      wb.selectPanel(p.id);
+      setFocus("main");
+      item?.select();
+    };
+  }
+  function jump(to: Jump | undefined, stack = back, clear = true) {
+    if (!to) return report("No jump available");
+    const here = position();
+    if (here) stack.push(here);
+    if (stack.length > 100) stack.shift();
+    if (clear) forward.length = 0;
+    to();
+  }
+  const message = wb.createHost("command").status;
+  const report = (text: string) => message.set(text);
+  const history: string[] = [];
+  let historyIndex = 0;
+  let draft = "";
+  let completing = false;
+  const [choice, setChoice] = createSignal(0);
+  const commands = (): Record<string, (arg: string) => unknown> => ({
+    ...browserCommands(getClient, report),
+    source: async () => editor("source", await source(activePanel()?.sourceLocation?.())),
+    breakpoint: async () => editor("breakpoint", await source(activePanel()?.sourceLocation?.())),
+    debug: () => {
+      const i = attachedIndex();
+      if (i == null) throw Error("Attach to a tab first");
+      return editor("debug", { port: opts.port, url: targets()[i]?.url });
+    },
+    ...Object.fromEntries(
+      wb.panels().map((p) => [
+        p.title.toLowerCase(),
+        () => {
+          wb.selectPanel(p.id);
+          setFocus("main");
+        },
+      ]),
+    ),
+    help: () => setHelpOpen(true),
+    clear: logs.clearLogs,
+    eval: (expr) => runEval(getClient(), expr, logs),
+    ...activePanel()?.commands,
+  });
+  const matches = createMemo(() => {
+    if (!evalOpen()) return [];
+    const q = evalText();
+    if (q.startsWith("find ")) {
+      const query = q.slice(5);
+      const tabs = targets().map((t, i) => ({ label: `Tab ${t.title} ${t.url}`, select: () => void attachByIndex(i) }));
+      return [
+        ...tabs,
+        ...wb.panels().flatMap((p) =>
+          (p.items?.() ?? []).map((item) => ({
+            label: `${p.title} ${item.label}`,
+            select: () =>
+              jump(() => {
+                wb.selectPanel(p.id);
+                setFocus("main");
+                item.select();
+              }),
+          })),
+        ),
+      ]
+        .filter((item) => fuzzy(item.label, query))
+        .slice(0, 50);
+    }
+    if (q.includes(" ")) return [];
+    return ["find", ...Object.keys(commands())]
+      .filter((name) => fuzzy(name, q))
+      .sort((a, b) => Number(b.startsWith(q)) - Number(a.startsWith(q)))
+      .map((label) => ({ label, select: () => setEvalText(label + " ") }));
+  });
+  function prompt(initial = "") {
+    completing = false;
+    historyIndex = history.length;
+    setChoice(0);
+    setEvalText(initial);
+    setEvalOpen(true);
+  }
+  async function execute(line: string) {
+    const [name, ...rest] = line.trim().split(" ");
+    const actions = commands();
+    try {
+      if (name && Object.hasOwn(actions, name)) await actions[name]!(rest.join(" "));
+      else await runEval(getClient(), line, logs);
+    } catch (err) {
+      report(String(err));
+    }
+  }
+  let pending = "";
   const panelKey = (key: KeyEvent, input: string): boolean => {
     const p = activePanel();
     return p?.onKey ? wb.guard(p.pluginId, "onKey", () => p.onKey!(key, input), false) : false;
@@ -284,14 +391,49 @@ export function App(props: AppProps) {
     }
 
     if (evalOpen()) {
+      if (key.name === "tab") {
+        key.preventDefault();
+        const list = matches();
+        if (list.length && (completing || key.shift || evalText().startsWith("find ")))
+          setChoice((i) => (i + (key.shift ? -1 : 1) + list.length) % list.length);
+        completing = true;
+        return;
+      }
+      if (key.name === "up" || key.name === "down") {
+        key.preventDefault();
+        if (historyIndex === history.length) draft = evalText();
+        historyIndex = clamp(historyIndex + (key.name === "up" ? -1 : 1), 0, history.length);
+        completing = false;
+        setEvalText(history[historyIndex] ?? draft);
+        setChoice(0);
+        return;
+      }
       if (key.name === "escape") {
         setEvalOpen(false);
         setEvalText("");
       } else if (key.name === "return") {
         const expr = evalText();
+        const match = matches()[choice()];
+        if (expr.startsWith("find ")) {
+          if (match) {
+            setEvalOpen(false);
+            match.select();
+          }
+          return;
+        }
+        if (match && (completing || expr === "find")) {
+          completing = false;
+          match.select();
+          setChoice(0);
+          return;
+        }
+        if (expr.trim() && history.at(-1) !== expr) {
+          history.push(expr);
+          if (history.length > 200) history.shift();
+        }
         setEvalText("");
         setEvalOpen(false);
-        void runEval(getClient(), expr, logs);
+        if (expr.trim()) void execute(expr);
       }
       return;
     }
@@ -305,6 +447,52 @@ export function App(props: AppProps) {
     if (helpOpen()) {
       if (input === "?" || input === "q" || key.name === "escape") setHelpOpen(false);
       key.preventDefault();
+      return;
+    }
+    message.set(null);
+    if (pending) {
+      const sequence = pending + input;
+      pending = "";
+      if (key.name === "escape") return;
+      if (/^m[a-z]$/.test(sequence)) {
+        const here = position();
+        if (here) marks.set(input, here);
+        return;
+      }
+      if (/^'[a-z]$/.test(sequence)) return jump(marks.get(input));
+      if (sequence === "gd") {
+        void execute("source");
+        return;
+      }
+      if (sequence === "gg" || /^\d+[jkG]$/.test(sequence)) {
+        if (focus() === "main") panelKey(key, sequence);
+        else
+          setSelectedIndex(
+            clamp(
+              movementTarget(key, sequence, selectedIndex(), visibleTargetItems())!,
+              0,
+              Math.max(0, targets().length - 1),
+            ),
+          );
+        return;
+      }
+      if (/^\d+$/.test(sequence)) {
+        pending = sequence.slice(0, 6);
+        report(pending);
+        return;
+      }
+    }
+    if (key.ctrl && input === "o") return jump(back.pop(), forward, false);
+    if (key.ctrl && input === "i") return jump(forward.pop(), back, false);
+    if (
+      !key.ctrl &&
+      !key.meta &&
+      (input === "g" || input === "m" || input === "'" || /^[1-9]$/.test(input)) &&
+      !leaderPending &&
+      !wb.panels().some((p) => p.key === input)
+    ) {
+      pending = input;
+      report(input);
       return;
     }
     if (input === "?") {
@@ -328,15 +516,16 @@ export function App(props: AppProps) {
         setFocus("main");
       }
     };
-    const actions = Object.entries(KEYBINDS.binds) as [
-      KeybindAction,
-      (typeof KEYBINDS.binds)[KeybindAction],
-    ][];
+    const actions = Object.entries(KEYBINDS.binds) as [KeybindAction, (typeof KEYBINDS.binds)[KeybindAction]][];
 
     if (leaderPending) {
       leaderPending = false;
       const hit = actions.find(([, b]) => b.leader && matchCombo(b.combo, key));
       if (hit) runAction(hit[0]);
+      else if (input === "f") prompt("find ");
+      else if (input === "c") prompt();
+      else if (input === "b") void execute("breakpoint");
+      else if (input === "d") void execute("debug");
       key.preventDefault();
       return;
     }
@@ -362,14 +551,17 @@ export function App(props: AppProps) {
       return;
     }
 
+    if (key.ctrl && (input === "r" || input === "a" || input === "x") && focus() === "main") {
+      panelKey(key, input);
+      return;
+    }
     if (input === "r") {
       void refreshTargets();
       return;
     }
 
     if (input === ":") {
-      setEvalOpen(true);
-      setEvalText("");
+      prompt();
       key.preventDefault();
       return;
     }
@@ -380,6 +572,11 @@ export function App(props: AppProps) {
         if (sidebar.onKey && wb.guard(sidebar.pluginId, "onKey", () => sidebar.onKey!(key, input), false)) return;
       } else {
         const max = Math.max(0, targets().length - 1);
+        const target = movementTarget(key, input, selectedIndex(), visibleTargetItems());
+        if (target != null) {
+          setSelectedIndex(clamp(target, 0, max));
+          return;
+        }
         if (key.name === "up" || input === "k") {
           setSelectedIndex((i) => clamp(i - 1, 0, max));
           return;
@@ -395,8 +592,8 @@ export function App(props: AppProps) {
       }
     } else {
       const shortcut = wb.panels().find((p) => p.key && p.key === input);
-      if (shortcut) return void wb.selectPanel(shortcut.id);
-      if (input === "[" || input === "]") return void wb.cyclePanel(input === "]" ? 1 : -1);
+      if (shortcut) return jump(() => wb.selectPanel(shortcut.id));
+      if (input === "[" || input === "]") return jump(() => wb.cyclePanel(input === "]" ? 1 : -1));
       if (panelKey(key, input)) return;
     }
 
@@ -455,7 +652,10 @@ export function App(props: AppProps) {
     const p = activePanel();
     const custom = p?.footer?.();
     if (custom) return custom;
-    const status = wb.statusItems().map((s) => s.text).join("  ");
+    const status = wb
+      .statusItems()
+      .map((s) => s.text)
+      .join("  ");
     if (!status) return null;
     return (
       <text wrapMode="none" fg={COLORS.cyan} attributes={TextAttributes.DIM}>
@@ -520,35 +720,51 @@ export function App(props: AppProps) {
             <span style={{ fg: range()?.follow ? COLORS.green : COLORS.yellow }}>
               {range()?.follow == null
                 ? ""
-                : range()!.follow
+                : range()?.follow
                   ? ` ${ICONS.connected} follow`
                   : ` ${ICONS.disconnected} paused`}
             </span>
-            <span style={{ fg: COLORS.greenBright }}>
-              {focus() === "main" ? ` ${ICONS.star}` : ""}
-            </span>
+            <span style={{ fg: COLORS.greenBright }}>{focus() === "main" ? ` ${ICONS.star}` : ""}</span>
           </text>
 
           <Show when={activePanel()} keyed>
             {(p: RegisteredPanel) => (
               <box flexDirection="column" flexGrow={1}>
                 {untrack(() =>
-                  wb.guard(p.pluginId, "view", () => p.view(viewProps), (
-                    <text fg={COLORS.red}>{`${p.title} failed to render; see Logs`}</text>
-                  )),
+                  wb.guard(
+                    p.pluginId,
+                    "view",
+                    () => p.view(viewProps),
+                    <text fg={COLORS.red}>{`${p.title} failed to render; see Logs`}</text>,
+                  ),
                 )}
               </box>
             )}
           </Show>
           <Show when={evalOpen()} fallback={footer()}>
-            <EvalInput value={evalText()} onInput={setEvalText} />
+            <text wrapMode="none" fg={COLORS.cyanBright}>
+              {matches().length
+                ? `[${choice() + 1}/${matches().length}] ${matches()[choice()]?.label ?? ""}   Tab cycle`
+                : "↑↓ history"}
+            </text>
+            <EvalInput
+              value={evalText()}
+              onInput={(value) => {
+                completing = false;
+                setChoice(0);
+                setEvalText(value);
+              }}
+            />
           </Show>
         </box>
       </box>
 
       <Show when={helpOpen()}>
         <HelpDialog
-          panels={wb.panels().filter((p) => p.key).map((p) => [p.key!, p.title.toLowerCase()] as [string, string])}
+          panels={wb
+            .panels()
+            .filter((p) => p.key)
+            .map((p) => [p.key!, p.title.toLowerCase()] as [string, string])}
           hints={activePanel()?.hints() ?? []}
         />
       </Show>
@@ -586,7 +802,8 @@ function Dialog(props: { dialog: OpenDialog; columns: number; rows: number }) {
           <For each={actions()}>
             {(a) => (
               <>
-                {hintKey(a.key)} {a.label}{"  "}
+                {hintKey(a.key)} {a.label}
+                {"  "}
               </>
             )}
           </For>
@@ -599,9 +816,7 @@ function Dialog(props: { dialog: OpenDialog; columns: number; rows: number }) {
 
 export async function runTui(opts: CliOptions): Promise<void> {
   const renderer = await createCliRenderer({ exitOnCtrlC: false });
-  const exited = new Promise<void>((resolve) =>
-    renderer.once("destroy", () => resolve()),
-  );
+  const exited = new Promise<void>((resolve) => renderer.once("destroy", () => resolve()));
 
   await render(
     () => (

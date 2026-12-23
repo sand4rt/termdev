@@ -14,13 +14,16 @@ export function wireNetwork(client: Client, cb: NetworkCallbacks, opts: { webSoc
     const rid = String(p?.requestId ?? "");
     if (!rid) return;
     const req = p?.request;
+    const frame = p?.initiator?.stack?.callFrames?.[0] ?? p?.initiator;
     cb.onRequest(rid, {
       startTimestamp: p?.timestamp,
+      wallTime: p?.wallTime,
       method: String(req?.method ?? ""),
       url: String(req?.url ?? ""),
       requestHeaders: (req?.headers ?? {}) as Record<string, string>,
       postData: typeof req?.postData === "string" ? req.postData : undefined,
-      initiator: p?.initiator?.url ? String(p.initiator.url) : undefined,
+      frame: frame?.url ? frame : undefined,
+      initiator: frame?.url ? `${frame.url}:${(frame.lineNumber ?? 0) + 1}` : undefined,
       type: p?.type ? String(p.type) : undefined,
     });
   });
@@ -33,6 +36,7 @@ export function wireNetwork(client: Client, cb: NetworkCallbacks, opts: { webSoc
       status: typeof res?.status === "number" ? res.status : undefined,
       statusText: typeof res?.statusText === "string" ? res.statusText : undefined,
       mimeType: typeof res?.mimeType === "string" ? res.mimeType : undefined,
+      timing: res?.timing,
       protocol: typeof res?.protocol === "string" ? res.protocol : undefined,
       remoteIPAddress: typeof res?.remoteIPAddress === "string" ? res.remoteIPAddress : undefined,
       remotePort: typeof res?.remotePort === "number" ? res.remotePort : undefined,

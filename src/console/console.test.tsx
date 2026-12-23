@@ -8,8 +8,8 @@ test("finds a console error by filtering logs", async () => {
       `<button id="pay">Pay</button>
        <script>
          pay.onclick = () => {
-           console.log("cart rendered with 3 items");
            console.error("payment declined: card expired");
+           console.log("cart rendered with 3 items");
          };
        </script>`,
     ),
@@ -21,9 +21,12 @@ test("finds a console error by filtering logs", async () => {
   await page.click("#pay");
   await tui.see("payment declined: card expired");
   await tui.see("cart rendered with 3 items");
+  await tui.selected("cart rendered with 3 items");
 
   tui.press("/");
   await tui.type("declined");
   await tui.notSee("cart rendered with 3 items");
   await tui.see("payment declined: card expired");
+  tui.enter();
+  await tui.selected("payment declined: card expired");
 });

@@ -86,7 +86,7 @@ The look and data limits can be overridden too (every key is optional):
 }
 ```
 
-Icon and color names are listed in `src/theme.ts`; the default colors match the `github_dark_dimmed` Neovim theme, and `cursorLine` is the background of the selected row and `border` is the sidebar separator. The `html*` colors (`htmlTag`, `htmlAttr`, `htmlValue`, `htmlPunct`, `htmlText`, `htmlComment`, `htmlKeyword`) control syntax highlighting in the Elements panel, and the `css*` colors (`cssSelector`, `cssClass`, `cssProperty`, `cssValue`, `cssUnit`, `cssAtRule`, `cssString`, `cssFunction`, `cssComment`, `cssPunct`) highlight `<style>` contents and `style="..."` attributes there. In Home Manager they are `programs.webdevtools.icons`, `targetIcons`, `siteIcons`, `colors`, `headerGradient` and `limits.*`.
+Icon and color names are listed in `src/theme.ts`; the default colors match the `github_dark_dimmed` Neovim theme, and `cursorLine` is the background of the selected row and `border` is the sidebar separator. The `html*` colors (`htmlTag`, `htmlAttr`, `htmlValue`, `htmlPunct`, `htmlText`, `htmlComment`, `htmlKeyword`) control syntax highlighting in the Elements panel, and the `css*` colors (`cssSelector`, `cssClass`, `cssProperty`, `cssValue`, `cssUnit`, `cssAtRule`, `cssString`, `cssFunction`, `cssComment`, `cssPunct`) highlight `<style>` contents, `style="..."` attributes and the Styles pane there. In Home Manager they are `programs.webdevtools.icons`, `targetIcons`, `siteIcons`, `colors`, `headerGradient` and `limits.*`.
 
 `siteIcons` gives page, iframe and webview targets an icon based on the host of their URL. A domain can be an exact host, `*.suffix` (the suffix and its subdomains), or `*` (any URL). When several entries match, the highest `priority` wins, then the most specific domain. Targets with no match use `targetIcons`. The entries have the same shape as Glyphbook's `icons.websites`, so in Home Manager you can pass them straight through:
 
@@ -201,9 +201,51 @@ webdevtools --network
 
 ## UI controls
 
+### Command line and navigation
+
+`:` or `Space c` opens the command line. Type a command or JavaScript. Use
+`eval <expression>` when JavaScript collides with a command name. Up/down recall
+session history. Tab/Shift-Tab cycle completions; Enter accepts a completion,
+then Enter runs the command. `Space f` searches browser tabs and loaded rows in
+Logs, Network, Elements and Application. Enter jumps to the highlighted match.
+
+- `gg`, `G`, `12G`, `5j`, `5k`: first, last, numbered row and counted movement.
+- `ma`, `'a`: mark and return to a row. Marks are local to the attached target.
+- `Ctrl-o` / `Ctrl-i`: back/forward through panel and picker jumps (some terminals send Tab for Ctrl-i).
+- `:logs`, `:network`, `:elements`, `:application`, `:performance`: switch panels.
+- `:reload`, `:reload!`, `:cache off|on`, `:offline`, `:throttle slow-3g`, `:online`.
+- `:viewport mobile|tablet|desktop|390x844|reset`, `:cpu 4` (`1` resets), `:dark`, `:light`, `:auto`,
+  `:media print|screen|reduced-motion|high-contrast|reset`, `:screenshot [full]` (PNG in the working directory).
+
+Panel commands are available when that panel is selected:
+
+| Panel | Commands |
+| --- | --- |
+| Logs (`l`) | `:filter text`, `:clear`, `:quickfix`, `:scratch [expression]` |
+| Network (`n`) | `:waterfall`, `:url`, `:curl`, `:response`, `:resend`, `:filter method:post status:>=400 type:fetch domain:example.org duration>100 size>256` (milliseconds and bytes; empty filter resets) |
+| Elements (`e`) | `:inspect selector`, `:focus`, `:scroll`, `:force hover` / `:force reset`, `:edit`. `:box`, `:computed [property]`, `:listeners`, `:accessibility` and `:changes` send details to Logs. |
+| Styles (Tab in Elements) | `Ctrl-a`/`Ctrl-x` adjust a numeric value. `u`/`Ctrl-r` undo/redo while inspecting the same element. |
+| Application (`a`) | `:set value` updates a selected local/session storage key. |
+| Performance (`M`) | Live metrics and 30-sample charts. `:watch document.title` adds a live expression; `:unwatch [expression]` removes one or all. Sampling runs while visible. |
+
+### Neovim bridge
+
+With the `webdevtools.lua` integration loaded, run `:WebDevTools [target]`
+in Neovim. Alternatively set `WEBDEVTOOLS_NVIM` to `v:servername` and
+`WEBDEVTOOLS_ROOT` to the project directory before launching the TUI.
+`gd` opens a console call site, request initiator or React development source
+when available. The resolver checks local project files and adjacent `.map` files.
+`Space b` toggles a breakpoint there. `Space d` (`:debug`) requests a DAP attach
+to the current tab URL. `:DebugAttach [url]` in Neovim uses localhost:9222.
+
+`:quickfix` exports the latest resolvable browser errors to quickfix and diagnostics.
+`:scratch`, `:edit` and `:resend` open one-shot Neovim drafts. Write to run JavaScript,
+replace outer HTML or send the edited same-origin request without credentials.
+Close without saving to cancel. `:curl` includes the request body and selected content headers.
+
 ### Focus
 
-- `Tab`: toggle focus between **Targets** (left) and **Right panel** (Logs/Network)
+- `Ctrl-h` / `Ctrl-l`: focus the sidebar / main panel
 - `Space e` (`<leader>e`): show/hide the Targets sidebar
 
 ### Targets (left)
@@ -230,7 +272,7 @@ webdevtools --network
 ### Logs / Network navigation
 
 - `j/k` or `↑/↓`: move selection
-- `PgUp/PgDn` or `Ctrl+U/Ctrl+D`: page up/down
+- `PgUp/PgDn`: page up/down; `Ctrl+U/Ctrl+D`: half-page up/down
 - `y`: copy selected line to clipboard
 - `z`: expand/collapse selected node (expand Response Body to view formatted JSON)
 - `Z`: collapse the current region (closest expanded parent)

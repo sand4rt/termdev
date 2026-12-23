@@ -57,7 +57,7 @@ export function useSession(handlers: {
       anyClient.on("disconnect", () => handlers.onDisconnect());
     }
 
-    const { Runtime, Log, Network, Console, DOM, Overlay, DOMStorage, Page } = anyClient;
+    const { Runtime, Log, Network, Console, DOM, Overlay, CSS, DOMStorage, Page } = anyClient;
     try {
       await Promise.all([
         Runtime?.enable?.(),
@@ -69,8 +69,8 @@ export function useSession(handlers: {
         // Main-frame navigations end a document's lifetime for plugins.
         Page?.enable?.(),
       ]);
-      // Overlay requires DOM to be enabled first.
-      await Overlay?.enable?.();
+      // Overlay and CSS require DOM to be enabled first.
+      await Promise.all([Overlay?.enable?.(), CSS?.enable?.()]);
     } catch (err) {
       handlers.onError(`[enable] ${String(err)}`);
     }

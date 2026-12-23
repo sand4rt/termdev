@@ -90548,6 +90548,8 @@ Options:
   --network             Also show basic Network events
   --poll <ms>           Auto refresh targets every N ms (default: 2000, 0 disables)
   --no-sidebar          Start with the Targets sidebar hidden
+  --panel <name>        Panel to show after attaching (e.g. console, network, elements)
+  --inspect <x>,<y>     Select the element at viewport CSS pixel x,y in Elements
   --plugin <path>       Load a plugin module (repeatable; adds to config "plugins")
   --help, -h            Show help
 
@@ -90603,6 +90605,23 @@ function parseCli(argv, defaults = {}) {
     }
     if (cur === "--no-sidebar") {
       opts.sidebar = false;
+      continue;
+    }
+    if (cur === "--panel") {
+      const v = args.shift();
+      if (!v)
+        throw new Error("--panel requires a value");
+      opts.panel = v;
+      continue;
+    }
+    if (cur === "--inspect") {
+      const v = args.shift();
+      if (!v)
+        throw new Error("--inspect requires x,y");
+      const [x, y] = v.split(",").map(Number);
+      if (!Number.isFinite(x) || !Number.isFinite(y))
+        throw new Error(`Invalid --inspect: ${v}`);
+      opts.inspect = { x, y };
       continue;
     }
     if (cur === "--no-poll") {
@@ -90880,7 +90899,7 @@ init_index_bun();
 init_index_bun();
 init_server();
 init_index_bun();
-import { createCliRenderer as createCliRenderer2, TextAttributes as TextAttributes6 } from "@opentui/core";
+import { createCliRenderer as createCliRenderer2, TextAttributes as TextAttributes7 } from "@opentui/core";
 
 // src/format.ts
 import { inspect } from "util";
@@ -91012,7 +91031,7 @@ function useSession(handlers) {
     if (typeof anyClient.on === "function") {
       anyClient.on("disconnect", () => handlers.onDisconnect());
     }
-    const { Runtime, Log, Network, Console, DOM, Overlay, DOMStorage, Page } = anyClient;
+    const { Runtime, Log, Network, Console, DOM, Overlay, CSS, DOMStorage, Page } = anyClient;
     try {
       await Promise.all([
         Runtime?.enable?.(),
@@ -91023,7 +91042,7 @@ function useSession(handlers) {
         DOMStorage?.enable?.(),
         Page?.enable?.()
       ]);
-      await Overlay?.enable?.();
+      await Promise.all([Overlay?.enable?.(), CSS?.enable?.()]);
     } catch (err) {
       handlers.onError(`[enable] ${String(err)}`);
     }
@@ -91178,7 +91197,17 @@ var DEFAULT_COLORS = {
   htmlPunct: "#adbac7",
   htmlText: "#adbac7",
   htmlComment: "#768390",
-  htmlKeyword: "#f47067"
+  htmlKeyword: "#f47067",
+  cssSelector: "#8ddb8c",
+  cssClass: "#6cb6ff",
+  cssProperty: "#6cb6ff",
+  cssValue: "#6cb6ff",
+  cssUnit: "#f47067",
+  cssAtRule: "#f47067",
+  cssString: "#96d0ff",
+  cssFunction: "#dcbdfb",
+  cssComment: "#768390",
+  cssPunct: "#adbac7"
 };
 var COLORS = { ...DEFAULT_COLORS, ...ui.colors };
 var HEADER_GRADIENT_COLORS = ui.headerGradient ?? [
@@ -91188,6 +91217,11 @@ var HEADER_GRADIENT_COLORS = ui.headerGradient ?? [
 ];
 
 // src/tree.ts
+function selectedRoot(lines, index, roots) {
+  while (index > 0 && lines[index]?.parentId)
+    index--;
+  return roots.find((n) => n.id === lines[index]?.nodeId);
+}
 function splitLines(s) {
   return String(s).split(`
 `);
@@ -91342,7 +91376,7 @@ function viewport(flat, scrollTop, visible) {
 }
 function Rows(props) {
   const view = createMemo(() => viewport(props.lines, props.scrollTop, props.visible));
-  const lineWidth = () => Math.max(10, Math.floor(props.columns * 0.67) - 6);
+  const lineWidth = () => Math.max(10, props.columns);
   return (() => {
     var _el$ = createElement("box");
     setProp(_el$, "flexDirection", "column");
@@ -91356,7 +91390,7 @@ function Rows(props) {
         const icon = line.expandable ? line.expanded ? ICONS.expand : ICONS.collapse : " ";
         const rendered = `${" ".repeat(line.indent * 2)}${icon} ${line.text}`;
         const style = props.classify(line.text, line);
-        const attributes = () => style.dim || !isSelected() && !props.focused ? TextAttributes2.DIM : 0;
+        const attributes = () => style.dim ? TextAttributes2.DIM : 0;
         return (() => {
           var _el$2 = createElement("text");
           setProp(_el$2, "wrapMode", "none");
@@ -91369,7 +91403,7 @@ function Rows(props) {
               get each() {
                 return fitSegments([{
                   text: `${" ".repeat(line.indent * 2)}${icon} `
-                }, ...props.highlight(line.text)], lineWidth(), isSelected());
+                }, ...props.highlight(line.text, line)], lineWidth(), isSelected());
               },
               children: (seg) => seg.color ? (() => {
                 var _el$3 = createElement("span");
@@ -91409,7 +91443,7 @@ function hintKey(k) {
     return _el$4;
   })();
 }
-var HELP_SECTIONS = [["General", [["ctrl+h / ctrl+l", "focus left / right pane"], ["<leader>e", "toggle sidebar"], ["r", "refresh targets"], [":", "eval"], ["d", "detach"], ["p", "ping"], ["q / esc", "quit"]]], ["Targets", [["j/k \u2191\u2193", "select"], ["enter", "attach"]]]];
+var HELP_SECTIONS = [["General", [["ctrl+h / ctrl+l", "focus left / right pane"], ["<leader>e", "toggle sidebar"], ["r", "refresh targets"], [":", "commands / JS"], ["Space f", "find"], ["gg/G", "first/last"], ["gd", "source"], ["d", "detach"], ["p", "ping"], ["q / esc", "quit"]]], ["Targets", [["j/k \u2191\u2193", "select"], ["enter", "attach"]]]];
 function HelpDialog(props) {
   const sections = () => [...HELP_SECTIONS, ["Panels", [...props.panels, ["[ ]", "previous / next tab"]]], ...props.hints.length ? [["This panel", props.hints.map((h) => {
     const [k, ...rest] = h.split(" ");
@@ -91509,6 +91543,15 @@ function handleSearchKey(key, input, setOpen, setQuery) {
   return true;
 }
 function movementTarget(key, input, index, page) {
+  if (input === "gg")
+    return 0;
+  if (input === "G")
+    return Number.MAX_SAFE_INTEGER;
+  const counted = /^(\d+)([jkG])$/.exec(input);
+  if (counted)
+    return counted[2] === "G" ? Number(counted[1]) - 1 : index + Number(counted[1]) * (counted[2] === "j" ? 1 : -1);
+  if (key.ctrl && (input === "u" || input === "d"))
+    return index + (input === "u" ? -1 : 1) * Math.max(1, Math.floor(page / 2));
   if (key.name === "up" || input === "k")
     return index - 1;
   if (key.name === "down" || input === "j")
@@ -91569,6 +91612,260 @@ function classifyTextLine(line) {
     dim: false
   };
 }
+
+// src/commands.ts
+function fuzzy(label, query) {
+  let i = 0;
+  const text = label.toLowerCase();
+  for (const char of query.toLowerCase()) {
+    i = text.indexOf(char, i) + 1;
+    if (!i)
+      return false;
+  }
+  return true;
+}
+function browserCommands(client, report) {
+  const page = () => {
+    const c = client();
+    if (!c)
+      throw Error("Attach to a tab first");
+    return c;
+  };
+  const network = (profile) => {
+    if (!["slow-3g", "offline", "online"].includes(profile))
+      throw Error("Use slow-3g, offline or online");
+    const slow = profile === "slow-3g";
+    return page().Network.emulateNetworkConditions({
+      offline: profile === "offline",
+      latency: slow ? 400 : 0,
+      downloadThroughput: slow ? 50000 : -1,
+      uploadThroughput: slow ? 50000 : -1
+    });
+  };
+  const scheme = (value2) => page().Emulation.setEmulatedMedia({ features: value2 ? [{ name: "prefers-color-scheme", value: value2 }] : [] });
+  return {
+    reload: () => page().Page.reload(),
+    "reload!": () => page().Page.reload({ ignoreCache: true }),
+    offline: () => network("offline"),
+    online: () => network("online"),
+    throttle: network,
+    cache: (mode) => {
+      if (!["on", "off"].includes(mode))
+        throw Error("Use cache on|off");
+      return page().Network.setCacheDisabled({ cacheDisabled: mode === "off" });
+    },
+    dark: () => scheme("dark"),
+    light: () => scheme("light"),
+    auto: () => scheme(""),
+    media: (mode) => {
+      if (!["print", "screen", "reset", "reduced-motion", "high-contrast"].includes(mode))
+        throw Error("Unknown media mode");
+      const features = mode === "reduced-motion" ? [{ name: "prefers-reduced-motion", value: "reduce" }] : mode === "high-contrast" ? [{ name: "prefers-contrast", value: "more" }] : [];
+      return page().Emulation.setEmulatedMedia({ media: features.length || mode === "reset" ? "" : mode, features });
+    },
+    cpu: (value2) => {
+      const rate = Number(value2);
+      if (!(rate >= 1 && rate <= 100))
+        throw Error("Use cpu 1\u2013100");
+      return page().Emulation.setCPUThrottlingRate({ rate });
+    },
+    viewport: (value2) => {
+      if (value2 === "reset")
+        return page().Emulation.clearDeviceMetricsOverride();
+      const presets = new Map([
+        ["mobile", "390x844"],
+        ["tablet", "820x1180"],
+        ["desktop", "1440x900"]
+      ]);
+      const match = /^(\d{1,4})x(\d{1,4})$/.exec(presets.get(value2) ?? value2);
+      if (!match || !Number(match[1]) || !Number(match[2]))
+        throw Error("Use viewport 390x844, mobile, tablet, desktop or reset");
+      return page().Emulation.setDeviceMetricsOverride({
+        width: Number(match[1]),
+        height: Number(match[2]),
+        deviceScaleFactor: 1,
+        mobile: value2 === "mobile" || value2 === "tablet"
+      });
+    },
+    screenshot: async (mode) => {
+      const { Page } = page();
+      const size = mode === "full" ? (await Page.getLayoutMetrics()).cssContentSize : undefined;
+      const { data } = await Page.captureScreenshot(size ? { captureBeyondViewport: true, clip: { ...size, scale: 1 } } : {});
+      const path = `screenshot-${Date.now()}.png`;
+      await Bun.write(path, Buffer.from(data, "base64"));
+      report(`Saved ${path}`);
+    }
+  };
+}
+
+// src/editor.ts
+import { SourceMap } from "module";
+import { realpath, stat, mkdtemp, rm, watch } from "fs/promises";
+import { tmpdir } from "os";
+import { resolve as resolve2, dirname as dirname2, sep } from "path";
+async function edit(text, extension, signal) {
+  const dir = await mkdtemp(resolve2(tmpdir(), "webdevtools-"));
+  const path = resolve2(dir, `draft.${extension}`);
+  const events = watch(dir, { signal })[Symbol.asyncIterator]();
+  try {
+    await Bun.write(path, text);
+    await editor("edit", { path });
+    while (!signal.aborted) {
+      const { done, value: event } = await events.next();
+      if (done)
+        return;
+      if (event.filename === "cancel")
+        return;
+      if (event.filename === "save")
+        return await Bun.file(path).text();
+    }
+  } finally {
+    await events.return?.();
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+async function editor(action, data) {
+  const server = process.env.WEBDEVTOOLS_NVIM || process.env.NVIM;
+  if (!server)
+    throw Error("Launch with :WebDevTools in Neovim or set WEBDEVTOOLS_NVIM");
+  const payload = Buffer.from(JSON.stringify({ action, data })).toString("base64");
+  if (payload.length > 120000)
+    throw Error("Editor payload too large");
+  const proc = Bun.spawn(["nvim", "--server", server, "--remote-expr", `luaeval("WebDevToolsReceive(_A)", '${payload}')`], { stdout: "pipe", stderr: "pipe" });
+  const [out, err, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited
+  ]);
+  if (code || out.trim() !== "ok")
+    throw Error(err || out || "Editor bridge unavailable");
+}
+async function source(frame, text = "") {
+  if (!frame?.url)
+    throw Error("No source location");
+  const root = await realpath(process.env.WEBDEVTOOLS_ROOT || process.cwd());
+  const local = async (path) => {
+    const file = await realpath(path);
+    if (!file.startsWith(root + sep) || !(await stat(file)).isFile())
+      throw Error("Source outside project");
+    return file;
+  };
+  const url = new URL(frame.url, "http://localhost");
+  const path = decodeURIComponent(url.pathname).replace(/^\/@fs\//, "/");
+  const filename = await local(path.startsWith(root + sep) ? path : resolve2(root, "." + path));
+  const line = frame.lineNumber ?? 0, column = frame.columnNumber ?? 0;
+  try {
+    const map = await local(filename + ".map");
+    const entry = new SourceMap(await Bun.file(map).json()).findEntry(line, column);
+    if ("originalSource" in entry && entry.generatedLine === line) {
+      const original = await local(resolve2(dirname2(map), entry.originalSource));
+      return { filename: original, lnum: entry.originalLine + 1, col: entry.originalColumn + 1, text };
+    }
+  } catch {}
+  return { filename, lnum: line + 1, col: column + 1, text };
+}
+
+// src/monitor.ts
+init_server();
+var metrics = [
+  "JSHeapUsedSize",
+  "Nodes",
+  "JSEventListeners",
+  "Documents",
+  "Frames",
+  "LayoutCount",
+  "RecalcStyleCount",
+  "TaskDuration",
+  "ScriptDuration"
+];
+var monitor = definePlugin({
+  id: "monitor",
+  apiVersion: 1,
+  activate(host) {
+    const watches = new Set;
+    const series = new Map;
+    let session;
+    let running = false;
+    const panel = host.panels.tree({
+      id: "main",
+      title: "Performance",
+      key: "M",
+      emptyText: "Attach to see live metrics",
+      commands: {
+        watch: (expr) => {
+          if (!expr)
+            throw Error("Use watch <expression>");
+          watches.add(expr);
+        },
+        unwatch: (expr) => {
+          if (expr)
+            watches.delete(expr);
+          else
+            watches.clear();
+        }
+      }
+    });
+    async function update() {
+      const target = session;
+      if (!target || running || !panel.visible())
+        return;
+      running = true;
+      try {
+        const { metrics: sample } = await target.client.Performance.getMetrics();
+        const rows = sample.filter((m) => metrics.includes(m.name)).map(({ name, value: value2 }) => {
+          const values = series.get(name) ?? [];
+          values.push(value2);
+          if (values.length > 30)
+            values.shift();
+          series.set(name, values);
+          const min = Math.min(...values), span = Math.max(...values) - min;
+          const spark = values.map((n) => "\u2581\u2582\u2583\u2584\u2585\u2586\u2587\u2588"[Math.round(7 * (n - min) / (span || 1))]).join("");
+          const formatted = name === "JSHeapUsedSize" ? `${(value2 / 1048576).toFixed(1)} MiB` : name.endsWith("Duration") ? `${value2.toFixed(2)} s` : String(value2);
+          return { id: name, label: `${name.padEnd(20)} ${formatted.padStart(12)}  ${spark}` };
+        });
+        for (const expression of watches) {
+          if (target.signal.aborted || !panel.visible())
+            return;
+          const { result, exceptionDetails } = await target.client.Runtime.evaluate({
+            expression,
+            returnByValue: true,
+            throwOnSideEffect: true,
+            timeout: 300
+          });
+          const value2 = exceptionDetails ? "(unavailable)" : result.unserializableValue ?? JSON.stringify(result.value) ?? result.description ?? result.type;
+          rows.push({ id: `watch:${expression}`, label: `${expression} = ${value2.slice(0, 300)}` });
+        }
+        if (!target.signal.aborted)
+          panel.setNodes(rows);
+      } catch (err) {
+        if (!target.signal.aborted)
+          panel.setMessage(String(err));
+      } finally {
+        running = false;
+      }
+    }
+    host.onTarget(async (target) => {
+      target.signal.addEventListener("abort", () => {
+        session = undefined;
+        series.clear();
+        watches.clear();
+        panel.clear();
+      }, { once: true });
+      await target.client.Performance?.enable?.();
+      if (!target.signal.aborted) {
+        session = target;
+        update();
+      }
+    });
+    createEffect(() => {
+      if (!panel.visible())
+        return;
+      update();
+      const timer = setInterval(update, 1000);
+      onCleanup(() => clearInterval(timer));
+    });
+  }
+});
 
 // src/browser-tabs/BrowserTabs.tsx
 init_index_bun();
@@ -91934,7 +92231,7 @@ function ConsolePanel(props) {
 }
 function EvalInput(props) {
   return (() => {
-    var _el$ = createElement("box"), _el$2 = createElement("text"), _el$3 = createTextNode(` js\u203A `), _el$5 = createElement("input"), _el$6 = createElement("text"), _el$7 = createTextNode(` (Enter run, Esc cancel)`);
+    var _el$ = createElement("box"), _el$2 = createElement("text"), _el$3 = createTextNode(` : `), _el$5 = createElement("input"), _el$6 = createElement("text"), _el$7 = createTextNode(` (Enter run, Esc cancel)`);
     insertNode(_el$, _el$2);
     insertNode(_el$, _el$5);
     insertNode(_el$, _el$6);
@@ -92050,21 +92347,21 @@ function useLogTree(visibleLogLines) {
     const idx = flat.findIndex((l) => l.nodeId === sel);
     return idx >= 0 ? idx : flat.length - 1;
   });
-  createEffect(on([() => flatLogs().length, followTail, visibleLogLines, selectedLogNodeId], ([len, follow, visible, selected]) => {
-    const flat = flatLogs();
+  createEffect(on([flatLogs, followTail, visibleLogLines, selectedLogNodeId], ([flat, follow, visible, selected]) => {
+    const len = flat.length;
     if (!len) {
       setSelectedLogNodeId(null);
       setLogScrollTop(0);
       return;
-    }
-    if (!selected) {
-      setSelectedLogNodeId(flat[len - 1]?.nodeId ?? null);
     }
     if (follow) {
       setSelectedLogNodeId(flat[len - 1]?.nodeId ?? null);
       setLogScrollTop(Math.max(0, len - visible));
       return;
     }
+    const current = flat[selectedLogIndex()]?.nodeId;
+    if (current && current !== selected)
+      setSelectedLogNodeId(current);
     setLogScrollTop((top) => clamp(top, 0, Math.max(0, len - visible)));
   }));
   createEffect(on(logSearchQuery, (q) => {
@@ -92086,11 +92383,12 @@ function useLogTree(visibleLogLines) {
       text: t
     })));
   };
-  const appendEntryLog = (label, args = [], timestamp) => {
+  const appendEntryLog = (label, args = [], timestamp, frame) => {
     pushNodes([
       {
         id: newNodeId(),
         kind: "entry",
+        frame,
         label,
         args,
         timestamp,
@@ -92256,6 +92554,7 @@ async function evaluate(client, expression) {
     return await Runtime.evaluate({
       expression,
       awaitPromise: true,
+      includeCommandLineAPI: true,
       returnByValue: false
     });
   } catch {
@@ -92311,13 +92610,13 @@ function wireConsole(client, cb) {
   Runtime?.consoleAPICalled?.((p) => {
     const type = String(p?.type ?? "log");
     const args = Array.isArray(p?.args) ? p.args : [];
-    cb.onLog(`console.${type}`, args, p?.timestamp);
+    cb.onLog(`console.${type}`, args, p?.timestamp, p?.stackTrace?.callFrames?.[0]);
   });
   Runtime?.exceptionThrown?.((p) => {
     const details = p?.exceptionDetails;
     const text = details?.text ? String(details.text) : "exception";
     const args = details?.exception ? [details.exception] : [];
-    cb.onLog(`exception ${text}`.trimEnd(), args, p?.timestamp);
+    cb.onLog(`exception ${text}`.trimEnd(), args, p?.timestamp, details?.stackTrace?.callFrames?.[0] ?? details);
   });
   Console?.messageAdded?.((p) => {
     const msg = p?.message ?? p;
@@ -92385,12 +92684,39 @@ function createConsolePlugin(deps) {
     id: "logs",
     apiVersion: 1,
     activate(host) {
+      let documentSignal;
       const panel = host.panels.register({
         id: "main",
         title: "Logs",
         icon: ICONS.list,
         color: COLORS.yellowBright,
         key: "l",
+        itemIndex: logs.selectedLogIndex,
+        sourceLocation: () => selectedRoot(logs.flatLogs(), logs.selectedLogIndex(), logs.logTree())?.frame,
+        items: () => logs.flatLogs().map((line) => ({
+          label: line.text,
+          select: () => {
+            logs.setFollowTail(false);
+            logs.setSelectedLogNodeId(line.nodeId);
+          }
+        })),
+        commands: {
+          scratch: async (expr) => {
+            const signal = documentSignal;
+            if (!signal)
+              throw Error("No document");
+            const result = await edit(expr, "js", signal);
+            if (result && !signal.aborted)
+              await runEval(client, result, logs);
+          },
+          filter: logs.setLogSearchQuery,
+          quickfix: async () => {
+            const errors = logs.logTree().filter((n) => n.frame && /exception|console\.error/.test(n.label ?? "")).slice(-100);
+            const items = await Promise.all(errors.map((n) => source(n.frame, String(n.args?.[0]?.description ?? n.args?.[0]?.value ?? n.label).split(`
+`)[0]).catch(() => null)));
+            await editor("quickfix", items.filter(Boolean));
+          }
+        },
         hints: ["j/k select", "z expand", "/ filter", "c clear", "f follow"],
         capturesInput: logs.logSearchOpen,
         range: () => ({
@@ -92436,16 +92762,19 @@ function createConsolePlugin(deps) {
       keepSelectionVisible(panel, () => logs.flatLogs().length, logs.selectedLogIndex, deps.page, logs.setLogScrollTop);
       let client = null;
       host.onTarget((target) => {
+        target.onDocument((doc) => {
+          documentSignal = doc.signal;
+        });
         client = target.client;
         target.signal.addEventListener("abort", () => client = null, {
           once: true
         });
         wireConsole(target.client, {
-          onLog: (label, args, timestamp) => {
+          onLog: (label, args, timestamp, frame) => {
             if (target.signal.aborted)
               return;
             const time = formatTime(timestamp ?? Date.now());
-            logs.appendEntryLog(`[${time}] ${label}`, args, timestamp);
+            logs.appendEntryLog(`[${time}] ${label}`, args, timestamp, frame);
           },
           onTextLog: (text) => {
             if (!target.signal.aborted)
@@ -92464,6 +92793,59 @@ init_index_bun();
 init_index_bun();
 
 // src/network/body.ts
+function matchesRequest(record, label, query) {
+  return query.toLowerCase().trim().split(/\s+/).every((term) => {
+    const threshold = /^(size|duration)(>=|<=|>|<)(\d+)$/.exec(term);
+    if (threshold) {
+      const value2 = threshold[1] === "size" ? record?.encodedDataLength : duration(record);
+      if (value2 == null)
+        return false;
+      const limit = Number(threshold[3]);
+      return threshold[2] === ">" ? value2 > limit : threshold[2] === "<" ? value2 < limit : threshold[2] === ">=" ? value2 >= limit : value2 <= limit;
+    }
+    const status = /^status:?(>=|<=|>|<|=|:)(\d+)$/.exec(term);
+    if (status) {
+      const n = record?.status, expected = Number(status[2]);
+      if (n == null)
+        return false;
+      switch (status[1]) {
+        case ">":
+          return n > expected;
+        case "<":
+          return n < expected;
+        case ">=":
+          return n >= expected;
+        case "<=":
+          return n <= expected;
+        default:
+          return n === expected;
+      }
+    }
+    const field = /^(method|type|domain)[:=](.+)$/.exec(term);
+    if (field) {
+      if (field[1] === "domain")
+        return URL.parse(record?.url ?? "")?.hostname.includes(field[2]) ?? false;
+      return record?.[field[1]]?.toLowerCase() === field[2];
+    }
+    return `${label} ${record?.url ?? ""}`.toLowerCase().includes(term);
+  });
+}
+function duration(record) {
+  if (record?.startTimestamp == null || record.endTimestamp == null)
+    return;
+  return Math.max(0, Math.round((record.endTimestamp - record.startTimestamp) * 1000));
+}
+function curl(record) {
+  const quote = (s) => `'${s.replaceAll("'", "'\\''")}'`;
+  const args = ["curl", "--globoff", "-X", quote(record.method ?? "GET")];
+  for (const [k, v] of Object.entries(record.requestHeaders ?? {})) {
+    if (/^(accept|content-type|accept-language)$/i.test(k))
+      args.push("-H", quote(`${k}: ${v}`));
+  }
+  if (record.postData != null)
+    args.push("--data-raw", quote(record.postData));
+  return [...args, "--", quote(record.url ?? "")].join(" ");
+}
 function serializeBodyOnly(node) {
   if (node.kind === "meta") {
     return [];
@@ -92610,10 +92992,33 @@ function useNetTree(visibleLogLines) {
       return tree;
     return tree.filter((n) => {
       const hay = `${n.label ?? ""} ${n.text ?? ""}`.toLowerCase();
-      return hay.includes(q);
+      return matchesRequest(netById.get(n.net?.requestId ?? ""), hay, q);
     });
   });
-  const flatNet = createMemo(() => flattenLogTree(filteredNetTree()));
+  const [waterfall, setWaterfall] = createSignal(false);
+  const flatNet = createMemo(() => {
+    const nodes = filteredNetTree();
+    if (!waterfall())
+      return flattenLogTree(nodes);
+    const records = nodes.map((n) => netById.get(n.net?.requestId ?? ""));
+    let start = Infinity, end = -Infinity;
+    for (const r of records) {
+      if (r?.startTimestamp == null)
+        continue;
+      start = Math.min(start, r.startTimestamp);
+      end = Math.max(end, r.endTimestamp ?? r.startTimestamp);
+    }
+    const scale = 18 / Math.max(0.001, end - start);
+    return flattenLogTree(nodes.map((n, i) => {
+      const r = records[i];
+      if (r?.startTimestamp == null)
+        return n;
+      const offset = Math.min(17, Math.floor((r.startTimestamp - start) * scale));
+      const width = Math.max(1, Math.ceil(((r.endTimestamp ?? end) - start) * scale) - offset);
+      const bar = (" ".repeat(offset) + (r.endTimestamp ? "\u2501" : "\u2504").repeat(width)).padEnd(18);
+      return { ...n, label: `\u2502${bar}\u2502 ${n.label}` };
+    }));
+  });
   const selectedNetIndex = createMemo(() => {
     const flat = flatNet();
     if (!flat.length)
@@ -92624,21 +93029,21 @@ function useNetTree(visibleLogLines) {
     const idx = flat.findIndex((l) => l.nodeId === sel);
     return idx >= 0 ? idx : flat.length - 1;
   });
-  createEffect(on([() => flatNet().length, followNetTail, visibleLogLines, selectedNetNodeId], ([len, follow, visible, selected]) => {
-    const flat = flatNet();
+  createEffect(on([flatNet, followNetTail, visibleLogLines, selectedNetNodeId], ([flat, follow, visible, selected]) => {
+    const len = flat.length;
     if (!len) {
       setSelectedNetNodeId(null);
       setNetScrollTop(0);
       return;
-    }
-    if (!selected) {
-      setSelectedNetNodeId(flat[len - 1]?.nodeId ?? null);
     }
     if (follow) {
       setSelectedNetNodeId(flat[len - 1]?.nodeId ?? null);
       setNetScrollTop(Math.max(0, len - visible));
       return;
     }
+    const current = flat[selectedNetIndex()]?.nodeId;
+    if (current && current !== selected)
+      setSelectedNetNodeId(current);
     setNetScrollTop((top) => clamp(top, 0, Math.max(0, len - visible)));
   }));
   createEffect(on(netSearchQuery, (q) => {
@@ -92652,12 +93057,13 @@ function useNetTree(visibleLogLines) {
   const getNetRecord = (rid) => netById.get(rid);
   const getNetLabel = (rid) => {
     const r = netById.get(rid);
-    const time = formatTime(r?.startTimestamp ?? Date.now());
+    const time = formatTime(r?.wallTime != null ? r.wallTime * 1000 : Date.now());
     const method = r?.method ?? "";
     const url = r?.url ?? "";
     const status = typeof r?.status === "number" ? r.status : undefined;
     const tail = r?.errorText ? ` \u2716 ${r.errorText}` : status != null ? ` ${status}` : "";
-    return `[${time}] ${method} ${url}${tail}`.trimEnd();
+    const ms = duration(r);
+    return `[${time}] ${method} ${url}${tail}${ms != null ? ` ${ms}ms` : ""}`.trimEnd();
   };
   const buildHeadersChildren = (headers) => {
     const entries = Object.entries(headers ?? {});
@@ -92689,6 +93095,21 @@ function useNetTree(visibleLogLines) {
     const meta = [];
     if (r?.type)
       meta.push(textNode(`type: ${r.type}`));
+    if (r?.timing) {
+      const parts = [];
+      for (const [label, a, b] of [
+        ["dns", "dnsStart", "dnsEnd"],
+        ["connect", "connectStart", "connectEnd"],
+        ["tls", "sslStart", "sslEnd"],
+        ["wait", "sendEnd", "receiveHeadersStart"]
+      ]) {
+        const from = r.timing[a], to = r.timing[b];
+        if (from != null && to != null && from >= 0 && to >= from)
+          parts.push(`${label} ${(to - from).toFixed(1)}ms`);
+      }
+      if (parts.length)
+        meta.push(textNode(parts.join("  ")));
+    }
     if (r?.initiator)
       meta.push(textNode(`initiator: ${r.initiator}`));
     if (typeof r?.encodedDataLength === "number")
@@ -92870,18 +93291,14 @@ function useNetTree(visibleLogLines) {
       setNetTree((prev) => updateNodeById(prev, nodeId, (n) => ({
         ...n,
         loading: true,
-        children: [
-          { id: newNodeId(), kind: "meta", text: "(loading response body...)" }
-        ]
+        children: [{ id: newNodeId(), kind: "meta", text: "(loading response body...)" }]
       })));
       try {
         const body = await getResponseBody(rid);
         upsertNet(rid, { responseBody: body });
         setNodeChildren(nodeId, buildBodyChildren(body.body, body.base64Encoded));
       } catch (err) {
-        setNodeChildren(nodeId, [
-          { id: newNodeId(), kind: "meta", text: `[body] ! ${String(err)}` }
-        ]);
+        setNodeChildren(nodeId, [{ id: newNodeId(), kind: "meta", text: `[body] ! ${String(err)}` }]);
       } finally {
         isExpanding = false;
       }
@@ -92932,6 +93349,7 @@ function useNetTree(visibleLogLines) {
     netSearchOpen,
     setNetSearchOpen,
     clearNetwork,
+    toggleWaterfall: () => setWaterfall((v) => !v),
     upsertNet,
     ensureNetRequestNode,
     updateNetNodeLabel,
@@ -92949,13 +93367,16 @@ function wireNetwork(client, cb, opts) {
     if (!rid)
       return;
     const req = p?.request;
+    const frame = p?.initiator?.stack?.callFrames?.[0] ?? p?.initiator;
     cb.onRequest(rid, {
       startTimestamp: p?.timestamp,
+      wallTime: p?.wallTime,
       method: String(req?.method ?? ""),
       url: String(req?.url ?? ""),
       requestHeaders: req?.headers ?? {},
       postData: typeof req?.postData === "string" ? req.postData : undefined,
-      initiator: p?.initiator?.url ? String(p.initiator.url) : undefined,
+      frame: frame?.url ? frame : undefined,
+      initiator: frame?.url ? `${frame.url}:${(frame.lineNumber ?? 0) + 1}` : undefined,
       type: p?.type ? String(p.type) : undefined
     });
   });
@@ -92968,6 +93389,7 @@ function wireNetwork(client, cb, opts) {
       status: typeof res?.status === "number" ? res.status : undefined,
       statusText: typeof res?.statusText === "string" ? res.statusText : undefined,
       mimeType: typeof res?.mimeType === "string" ? res.mimeType : undefined,
+      timing: res?.timing,
       protocol: typeof res?.protocol === "string" ? res.protocol : undefined,
       remoteIPAddress: typeof res?.remoteIPAddress === "string" ? res.remoteIPAddress : undefined,
       remotePort: typeof res?.remotePort === "number" ? res.remotePort : undefined,
@@ -93027,12 +93449,73 @@ function createNetworkPlugin(deps) {
     apiVersion: 1,
     activate(host) {
       const net = useNetTree(deps.page);
+      let documentSignal;
+      function selected() {
+        const root = selectedRoot(net.flatNet(), net.selectedNetIndex(), net.netTree());
+        const request = net.getNetRecord(root?.net?.requestId ?? "");
+        if (!request)
+          throw Error("Select a request");
+        return request;
+      }
       const panel = host.panels.register({
         id: "main",
         title: "Network",
         icon: ICONS.network,
         color: COLORS.magentaBright,
         key: "n",
+        itemIndex: net.selectedNetIndex,
+        sourceLocation: () => selected().frame,
+        items: () => net.flatNet().map((line) => ({
+          label: line.text,
+          select: () => {
+            net.setFollowNetTail(false);
+            net.setSelectedNetNodeId(line.nodeId);
+          }
+        })),
+        commands: {
+          resend: async () => {
+            const req = selected(), signal = documentSignal, c = client;
+            if (!signal || !c)
+              throw Error("No document");
+            const contentType = Object.entries(req.requestHeaders ?? {}).find(([k]) => k.toLowerCase() === "content-type")?.[1];
+            const draft = await edit(JSON.stringify({
+              url: req.url,
+              method: req.method,
+              contentType,
+              body: req.postData
+            }, null, 2), "json", signal);
+            if (signal.aborted || !draft)
+              return;
+            const {
+              url,
+              method,
+              body,
+              contentType: type
+            } = JSON.parse(draft);
+            const result = await c.Runtime.evaluate({
+              expression: `fetch(${JSON.stringify(url)},${JSON.stringify({
+                method,
+                body,
+                headers: type ? {
+                  "Content-Type": type
+                } : {},
+                credentials: "omit",
+                mode: "same-origin",
+                redirect: "error"
+              })}).then(r=>r.status)`,
+              awaitPromise: true,
+              returnByValue: true
+            });
+            if (result.exceptionDetails)
+              throw Error(result.exceptionDetails.exception?.description ?? "Request failed");
+          },
+          clear: net.clearNetwork,
+          filter: net.setNetSearchQuery,
+          waterfall: net.toggleWaterfall,
+          curl: () => host.copy(curl(selected()), "cURL"),
+          url: () => host.copy(selected().url ?? "", "URL"),
+          response: async () => host.copy((await getResponseBody(client, selected().requestId)).body, "response")
+        },
         hints: ["j/k select", "z expand", "/ filter", "c clear", "f follow"],
         capturesInput: net.netSearchOpen,
         range: () => ({
@@ -93078,6 +93561,10 @@ function createNetworkPlugin(deps) {
       keepSelectionVisible(panel, () => net.flatNet().length, net.selectedNetIndex, deps.page, net.setNetScrollTop);
       let client = null;
       host.onTarget((target) => {
+        target.onDocument((doc) => {
+          documentSignal = doc.signal;
+        });
+        net.clearNetwork();
         client = target.client;
         target.signal.addEventListener("abort", () => client = null, {
           once: true
@@ -93112,6 +93599,611 @@ init_server();
 
 // src/elements/Elements.tsx
 init_index_bun();
+init_index_bun();
+init_index_bun();
+init_index_bun();
+init_index_bun();
+init_index_bun();
+init_index_bun();
+
+// src/elements/StylesPane.tsx
+init_index_bun();
+init_index_bun();
+init_index_bun();
+init_index_bun();
+init_index_bun();
+init_index_bun();
+init_index_bun();
+init_server();
+import { TextAttributes as TextAttributes5 } from "@opentui/core";
+
+// src/elements/css.ts
+var CSS_COLORS = {
+  selector: COLORS.cssSelector,
+  class: COLORS.cssClass,
+  property: COLORS.cssProperty,
+  value: COLORS.cssValue,
+  unit: COLORS.cssUnit,
+  atRule: COLORS.cssAtRule,
+  string: COLORS.cssString,
+  function: COLORS.cssFunction,
+  comment: COLORS.cssComment,
+  punct: COLORS.cssPunct
+};
+var PROPERTY = /-?[A-Za-z_][\w-]*(?=\s*:(?![^;{}]*\{))/y;
+var PRELUDE_PROPERTY = /-?[A-Za-z_][\w-]*(?=\s*:)/y;
+var COMMENT = /\/\*[\s\S]*?(?:\*\/|$)/y;
+var STRING = /"(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?/y;
+var AT_RULE = /@[\w-]+/y;
+var SPACE = /\s+/y;
+var HEX = /#[0-9a-fA-F]{3,8}\b/y;
+var NUMBER = /[+-]?(?:\d+\.?\d*|\.\d+)[A-Za-z%]*/y;
+var FUNCTION = /-?[A-Za-z_][\w-]*(?=\()/y;
+var IMPORTANT = /!\s*important\b/y;
+var IDENT = /-?[A-Za-z_][\w-]*/y;
+var SEL_CLASS = /(?:\.|#|::?)-?[A-Za-z_][\w-]*|\[[^\]]*\]?/y;
+function at(re, text, i) {
+  re.lastIndex = i;
+  const m = re.exec(text);
+  return m && m[0] ? m[0] : null;
+}
+function highlightCss(text, declarations = false, C = CSS_COLORS) {
+  const out = [];
+  const push = (t, color) => {
+    const prev = out[out.length - 1];
+    if (prev && prev.color === color)
+      prev.text += t;
+    else
+      out.push({ text: t, color });
+  };
+  let depth = declarations ? 1 : 0;
+  let inValue = false;
+  let inPrelude = false;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    let t;
+    if (t = at(COMMENT, text, i))
+      push(t, C.comment);
+    else if (t = at(SPACE, text, i))
+      push(t);
+    else if (t = at(STRING, text, i))
+      push(t, C.string);
+    else if (t = at(AT_RULE, text, i)) {
+      push(t, C.atRule);
+      inPrelude = true;
+    } else if (ch === "{" || ch === "}") {
+      push(ch, C.punct);
+      depth = Math.max(0, depth + (ch === "{" ? 1 : -1));
+      inValue = inPrelude = false;
+      t = ch;
+    } else if (ch === ";") {
+      push(ch, C.punct);
+      inValue = inPrelude = false;
+      t = ch;
+    } else if (inValue || inPrelude) {
+      if (inPrelude && (t = at(PRELUDE_PROPERTY, text, i)))
+        push(t, C.property);
+      else if (t = at(HEX, text, i))
+        push(t, C.value);
+      else if (t = at(NUMBER, text, i)) {
+        const [, num, unit] = t.match(/^([+-]?(?:\d+\.?\d*|\.\d+))([A-Za-z%]+)?$/);
+        push(num, C.value);
+        if (unit)
+          push(unit, C.unit);
+      } else if (t = at(FUNCTION, text, i))
+        push(t, C.function);
+      else if (t = at(IMPORTANT, text, i))
+        push(t, C.atRule);
+      else if (t = at(IDENT, text, i))
+        push(t, C.value);
+      else
+        push(t = ch, C.punct);
+    } else if (depth > 0 && (t = at(PROPERTY, text, i))) {
+      push(t, C.property);
+      SPACE.lastIndex = i + t.length;
+      const ws = SPACE.exec(text)?.[0] ?? "";
+      if (ws)
+        push(ws);
+      push(":", C.punct);
+      t += ws + ":";
+      inValue = true;
+    } else if (t = at(SEL_CLASS, text, i))
+      push(t, C.class);
+    else if (t = at(IDENT, text, i))
+      push(t, C.selector);
+    else
+      push(t = ch, /[*>+~,()]/.test(ch) ? C.punct : undefined);
+    i += t.length;
+  }
+  return out;
+}
+function highlightCssTextLine(line, C = CSS_COLORS) {
+  if (!line.startsWith('"') || line.length < 2 || !line.endsWith('"'))
+    return highlightCss(line, false, C);
+  return [{ text: '"', color: C.punct }, ...highlightCss(line.slice(1, -1), false, C), { text: '"', color: C.punct }];
+}
+
+// src/elements/styles.ts
+var INHERITABLE = new Set([
+  "color",
+  "cursor",
+  "direction",
+  "font",
+  "font-family",
+  "font-size",
+  "font-style",
+  "font-variant",
+  "font-weight",
+  "letter-spacing",
+  "line-height",
+  "list-style",
+  "list-style-type",
+  "list-style-position",
+  "quotes",
+  "text-align",
+  "text-indent",
+  "text-transform",
+  "text-shadow",
+  "visibility",
+  "white-space",
+  "word-spacing",
+  "word-break",
+  "overflow-wrap",
+  "-webkit-font-smoothing",
+  "caret-color",
+  "tab-size",
+  "hyphens"
+]);
+var isInheritable = (name) => name.startsWith("--") || INHERITABLE.has(name);
+var isEditable = (b) => b.styleSheetId != null && b.range != null;
+function toBlock(header, style, inheritedOnly) {
+  const editable = style?.styleSheetId != null && style.range != null;
+  const declarations = (style?.cssProperties ?? []).filter((p) => editable ? p.range != null : !p.implicit && p.value !== "").map((p) => ({
+    name: p.name,
+    value: p.value.replace(/\s*!\s*important\s*$/i, ""),
+    important: !!p.important || /!\s*important\s*$/i.test(p.value),
+    disabled: !!p.disabled,
+    valid: p.parsedOk !== false
+  }));
+  const shown = declarations.flatMap((d, i) => !inheritedOnly || isInheritable(d.name) ? [i] : []);
+  return { header, declarations, shown, styleSheetId: editable ? style.styleSheetId : undefined, range: editable ? style.range : undefined };
+}
+function ruleHeader(rule, C) {
+  const segs = [];
+  for (const m of rule.media ?? [])
+    segs.push({ text: "@media", color: C.atRule }, ...highlightCss(` ${m.text} `, false, C));
+  segs.push(...highlightCss(rule.selectorList.text, false, C));
+  return segs;
+}
+function declarationText(d) {
+  return `${d.name}: ${d.value}${d.important ? " !important" : ""};`;
+}
+function styleText(decls) {
+  return decls.map((d) => d.disabled ? `/* ${declarationText(d)} */` : declarationText(d)).join(" ");
+}
+function parseDeclaration(text) {
+  const m = text.trim().replace(/;\s*$/, "").match(/^(-{0,2}[A-Za-z_][\w-]*)\s*:\s*([\s\S]*?)\s*(!\s*important)?$/i);
+  if (!m || !m[2])
+    return null;
+  return { name: m[1], value: m[2], important: !!m[3], disabled: false, valid: true };
+}
+function editDeclaration(decls, index, text) {
+  if (!text.trim())
+    return decls.filter((_, i) => i !== index);
+  const parsed = parseDeclaration(text);
+  if (!parsed)
+    return null;
+  const next = [...decls];
+  next.splice(index, index < decls.length ? 1 : 0, parsed);
+  return next;
+}
+function toggleDeclaration(decls, index) {
+  return decls.map((d, i) => i === index ? { ...d, disabled: !d.disabled } : d);
+}
+function buildStylePane(m, ancestorLabels = [], C = CSS_COLORS) {
+  const blocks = [];
+  const lines = [];
+  const blank = () => lines.length && lines.push({ segments: [] });
+  const add = (block, extra = []) => {
+    const b = blocks.push(block) - 1;
+    const prev = lines.at(-1);
+    if (!(prev && prev.block == null && prev.segments.length))
+      blank();
+    lines.push({ block: b, segments: [...block.header, { text: " {", color: C.punct }, ...extra] });
+    for (const i of block.shown) {
+      const d = block.declarations[i];
+      const text = declarationText(d);
+      const segs = d.disabled || !d.valid ? [{ text, color: C.comment }] : highlightCss(text, true, C);
+      lines.push({ block: b, decl: i, segments: [{ text: "  " }, ...segs] });
+    }
+    lines.push({ block: b, segments: [{ text: "}", color: C.punct }] });
+  };
+  const addRule = (rule, inheritedOnly) => {
+    const block = toBlock(ruleHeader(rule, C), rule.style, inheritedOnly);
+    if (inheritedOnly && !block.shown.length)
+      return;
+    add(block, rule.origin === "user-agent" ? [{ text: "  user agent stylesheet", color: COLORS.gray }] : []);
+  };
+  add(toBlock([{ text: "element.style", color: C.selector }], m.inlineStyle ?? { cssProperties: [] }, false));
+  for (const { rule } of [...m.matchedCSSRules ?? []].reverse())
+    addRule(rule, false);
+  const attrs = toBlock([{ text: "attributes style", color: COLORS.gray }], m.attributesStyle, false);
+  if (attrs.shown.length)
+    add(attrs);
+  (m.inherited ?? []).forEach((entry, i) => {
+    const inline = toBlock([{ text: "style attribute", color: C.selector }], entry.inlineStyle, true);
+    const rules = entry.matchedCSSRules.filter(({ rule }) => toBlock([], rule.style, true).shown.length);
+    if (!inline.shown.length && !rules.length)
+      return;
+    const label = ancestorLabels[i];
+    blank();
+    lines.push({
+      segments: [
+        { text: "Inherited from ", color: COLORS.gray },
+        ...label ? highlightCss(label, false, C) : [{ text: `ancestor ${i + 1}`, color: COLORS.gray }]
+      ]
+    });
+    if (inline.shown.length)
+      add(inline);
+    for (const { rule } of [...rules].reverse())
+      addRule(rule, true);
+  });
+  return { blocks, lines };
+}
+function cssApi(client) {
+  const CSS = client?.CSS;
+  if (!CSS)
+    throw new Error("CSS domain is not available (not attached?)");
+  return CSS;
+}
+async function getMatchedStyles(client, nodeId) {
+  return await cssApi(client).getMatchedStylesForNode({ nodeId });
+}
+async function setStyleText(client, block, decls) {
+  if (!isEditable(block))
+    throw new Error("this style is read-only");
+  await cssApi(client).setStyleTexts({
+    edits: [{ styleSheetId: block.styleSheetId, range: block.range, text: styleText(decls) }]
+  });
+}
+
+// src/elements/StylesPane.tsx
+var SIDE_TABS = [{
+  id: "styles",
+  title: "Styles"
+}];
+function createStyles(deps) {
+  const [pane, setPaneSignal] = createSignal({
+    blocks: [],
+    lines: []
+  });
+  const [message, setMessage] = createSignal("(select an element)");
+  const [cursor, setCursor] = createSignal(0);
+  const [scrollTop, setScrollTop] = createSignal(0);
+  const [edit, setEdit] = createSignal(null);
+  const [rows, setRows] = createSignal(10);
+  const undo = [];
+  const redo = [];
+  let version = 0;
+  let saving = false;
+  function resetHistory() {
+    version++;
+    undo.length = redo.length = 0;
+  }
+  const selectable = createMemo(() => pane().lines.flatMap((l, i) => l.block != null ? [i] : []));
+  const current = () => pane().lines[cursor()];
+  const reveal = (line) => setScrollTop((top) => clamp(top, Math.max(0, line - rows() + 1), line));
+  const moveTo = (line) => {
+    const sel = selectable();
+    if (!sel.length)
+      return;
+    const down = line >= cursor();
+    const next = down ? sel.find((i) => i >= line) ?? sel.at(-1) : sel.findLast((i) => i <= line) ?? sel[0];
+    setCursor(next);
+    reveal(next);
+  };
+  const setPane = (next, opts = {}) => {
+    setPaneSignal(next);
+    setMessage(null);
+    if (!opts.keepCursor) {
+      resetHistory();
+      setCursor(0);
+      setScrollTop(0);
+    }
+    const sel = selectable();
+    if (sel.length && !sel.includes(cursor()))
+      setCursor(sel.findLast((i) => i <= cursor()) ?? sel[0]);
+  };
+  const clear = (msg) => {
+    resetHistory();
+    setPaneSignal({
+      blocks: [],
+      lines: []
+    });
+    setMessage(msg);
+    setEdit(null);
+  };
+  const write = (b, decls, replay) => {
+    if (saving)
+      return;
+    const block = pane().blocks[b];
+    if (!block)
+      return;
+    if (!decls)
+      return deps.setStatus("not a valid declaration (expected `name: value`)");
+    const seq = version;
+    saving = true;
+    deps.write(block, decls).then(() => {
+      if (seq !== version)
+        return;
+      if (replay === "undo")
+        redo.push(undo.pop());
+      else if (replay === "redo")
+        undo.push(redo.pop());
+      else {
+        undo.push({
+          block: b,
+          before: block.declarations,
+          after: decls
+        });
+        if (undo.length > 100)
+          undo.shift();
+        redo.length = 0;
+      }
+    }).catch((err) => deps.setStatus(`style edit failed: ${String(err)}`)).finally(() => {
+      saving = false;
+    });
+  };
+  const editable = (b) => {
+    const block = pane().blocks[b];
+    if (block && isEditable(block))
+      return block;
+    deps.setStatus("this style is read-only");
+    return null;
+  };
+  const startEdit = (append) => {
+    const line = current();
+    if (line?.block == null)
+      return;
+    const block = editable(line.block);
+    if (!block)
+      return;
+    if (append || line.decl == null) {
+      setEdit({
+        block: line.block,
+        decl: block.declarations.length,
+        text: ""
+      });
+    } else {
+      setEdit({
+        block: line.block,
+        decl: line.decl,
+        text: declarationText(block.declarations[line.decl]).slice(0, -1)
+      });
+    }
+  };
+  const commitEdit = () => {
+    const e = edit();
+    setEdit(null);
+    if (!e)
+      return;
+    const block = pane().blocks[e.block];
+    if (!block)
+      return;
+    if (e.decl >= block.declarations.length && !e.text.trim())
+      return;
+    write(e.block, editDeclaration(block.declarations, e.decl, e.text));
+  };
+  const onKey = (key, input) => {
+    const e = edit();
+    if (e) {
+      if (key.name === "escape")
+        setEdit(null);
+      else if (key.name === "return")
+        commitEdit();
+      else if (key.ctrl && input === "u")
+        setEdit({
+          ...e,
+          text: ""
+        });
+      return true;
+    }
+    const target = movementTarget(key, input, cursor(), rows());
+    if (target != null) {
+      moveTo(clamp(target, 0, Math.max(0, pane().lines.length - 1)));
+      return true;
+    }
+    const line = current();
+    if (input === "u" || key.ctrl && input === "r") {
+      const change = (input === "u" ? undo : redo).at(-1);
+      if (change)
+        write(change.block, input === "u" ? change.before : change.after, input === "u" ? "undo" : "redo");
+      return true;
+    }
+    if (key.ctrl && (input === "a" || input === "x") && line?.block != null && line.decl != null) {
+      const block = editable(line.block);
+      const decl = block?.declarations[line.decl];
+      if (block && decl && /^-?(?:\d*\.)?\d+(?:[a-z%]+)?$/i.test(decl.value)) {
+        const value2 = decl.value.replace(/^-?(?:\d*\.)?\d+/, (n) => String(Number((Number(n) + (input === "a" ? 1 : -1)).toFixed(8))));
+        write(line.block, block.declarations.map((d) => d === decl ? {
+          ...d,
+          value: value2
+        } : d));
+      }
+      return true;
+    }
+    if (key.name === "return") {
+      startEdit(false);
+      return true;
+    }
+    switch (input) {
+      case "i":
+        startEdit(true);
+        return true;
+      case "t":
+        if (line?.block != null && line.decl != null && editable(line.block)) {
+          write(line.block, toggleDeclaration(pane().blocks[line.block].declarations, line.decl));
+        }
+        return true;
+      case "x":
+        if (line?.block != null && line.decl != null && editable(line.block)) {
+          write(line.block, editDeclaration(pane().blocks[line.block].declarations, line.decl, ""));
+        }
+        return true;
+      case "y": {
+        const block = line?.block != null ? pane().blocks[line.block] : undefined;
+        if (!block)
+          return true;
+        const header = block.header.map((s) => s.text).join("");
+        const body = block.shown.map((i) => `  ${styleText([block.declarations[i]])}`).join(`
+`);
+        deps.copy(`${header} {
+${body}
+}`, "rule");
+        return true;
+      }
+    }
+    return false;
+  };
+  return {
+    changes: () => undo.map((c) => `- ${styleText(c.before)}
++ ${styleText(c.after)}`).join(`
+`),
+    pane,
+    message,
+    cursor,
+    setCursor,
+    scrollTop,
+    setScrollTop,
+    edit,
+    setEditText: (text) => setEdit((e) => e ? {
+      ...e,
+      text
+    } : e),
+    editing: () => edit() != null,
+    rows,
+    setRows,
+    setPane,
+    clear,
+    onKey
+  };
+}
+function StyleEditInput(props) {
+  return (() => {
+    var _el$ = createElement("box"), _el$2 = createElement("text"), _el$3 = createTextNode(` css `), _el$5 = createElement("input"), _el$6 = createElement("text"), _el$7 = createTextNode(` (Enter apply, Esc cancel, Ctrl+U clear)`);
+    insertNode(_el$, _el$2);
+    insertNode(_el$, _el$5);
+    insertNode(_el$, _el$6);
+    setProp(_el$, "flexDirection", "row");
+    setProp(_el$, "height", 1);
+    insertNode(_el$2, _el$3);
+    setProp(_el$2, "wrapMode", "none");
+    insert(_el$2, () => ICONS.code, _el$3);
+    setProp(_el$5, "flexGrow", 1);
+    setProp(_el$5, "focused", true);
+    setProp(_el$5, "placeholder", "name: value  (empty deletes)");
+    insertNode(_el$6, _el$7);
+    setProp(_el$6, "wrapMode", "none");
+    effect((_p$) => {
+      var _v$ = COLORS.cyanBright, _v$2 = TextAttributes5.BOLD, _v$3 = props.styles.edit()?.text ?? "", _v$4 = props.styles.setEditText, _v$5 = TextAttributes5.DIM;
+      _v$ !== _p$.e && (_p$.e = setProp(_el$2, "fg", _v$, _p$.e));
+      _v$2 !== _p$.t && (_p$.t = setProp(_el$2, "attributes", _v$2, _p$.t));
+      _v$3 !== _p$.a && (_p$.a = setProp(_el$5, "value", _v$3, _p$.a));
+      _v$4 !== _p$.o && (_p$.o = setProp(_el$5, "onInput", _v$4, _p$.o));
+      _v$5 !== _p$.i && (_p$.i = setProp(_el$6, "attributes", _v$5, _p$.i));
+      return _p$;
+    }, {
+      e: undefined,
+      t: undefined,
+      a: undefined,
+      o: undefined,
+      i: undefined
+    });
+    return _el$;
+  })();
+}
+function SidePaneView(props) {
+  const s = props.styles;
+  const maxTop = () => Math.max(0, s.pane().lines.length - props.rows);
+  const top = () => clamp(s.scrollTop(), 0, maxTop());
+  const visible = () => s.pane().lines.slice(top(), top() + props.rows).map((line, i) => ({
+    line,
+    index: top() + i
+  }));
+  return (() => {
+    var _el$9 = createElement("box"), _el$0 = createElement("text");
+    insertNode(_el$9, _el$0);
+    setProp(_el$9, "flexDirection", "column");
+    setProp(_el$9, "flexGrow", 1);
+    setProp(_el$9, "onMouseScroll", (e) => {
+      const dir = e.scroll?.direction;
+      if (dir === "up" || dir === "down")
+        s.setScrollTop(clamp(top() + (dir === "up" ? -3 : 3), 0, maxTop()));
+    });
+    setProp(_el$0, "wrapMode", "none");
+    insert(_el$0, createComponent2(For, {
+      each: SIDE_TABS,
+      children: (t) => (() => {
+        var _el$1 = createElement("span");
+        insert(_el$1, () => t.title);
+        effect((_$p) => setProp(_el$1, "style", {
+          fg: t.id === props.tab ? COLORS.cyanBright : COLORS.gray,
+          attributes: t.id === props.tab ? TextAttributes5.BOLD | TextAttributes5.UNDERLINE : 0
+        }, _$p));
+        return _el$1;
+      })()
+    }));
+    insert(_el$9, createComponent2(Show, {
+      get when() {
+        return !s.message();
+      },
+      get fallback() {
+        return (() => {
+          var _el$10 = createElement("text");
+          setProp(_el$10, "wrapMode", "none");
+          insert(_el$10, () => s.message());
+          effect((_$p) => setProp(_el$10, "fg", COLORS.gray, _$p));
+          return _el$10;
+        })();
+      },
+      get children() {
+        return createComponent2(Index, {
+          get each() {
+            return visible();
+          },
+          children: (item) => {
+            const selected = () => props.focused && item().index === s.cursor();
+            const segments = () => item().line.segments.length ? fitSegments(item().line.segments, Math.max(10, props.width), selected()) : [{
+              text: " "
+            }];
+            return (() => {
+              var _el$11 = createElement("text");
+              setProp(_el$11, "wrapMode", "none");
+              setProp(_el$11, "onMouseDown", () => item().line.block != null && props.onClickLine(item().index));
+              insert(_el$11, createComponent2(For, {
+                get each() {
+                  return segments();
+                },
+                children: (seg) => seg.color ? (() => {
+                  var _el$12 = createElement("span");
+                  insert(_el$12, () => seg.text);
+                  effect((_$p) => setProp(_el$12, "style", {
+                    fg: seg.color
+                  }, _$p));
+                  return _el$12;
+                })() : seg.text
+              }));
+              effect((_$p) => setProp(_el$11, "bg", selected() ? COLORS.cursorLine : undefined, _$p));
+              return _el$11;
+            })();
+          }
+        });
+      }
+    }), null);
+    return _el$9;
+  })();
+}
 
 // src/elements/dom.ts
 init_server();
@@ -93142,6 +94234,17 @@ function formatAttributes(attrs) {
     out += value2 === "" ? ` ${name}` : ` ${name}="${value2}"`;
   }
   return out;
+}
+function elementLabel(n) {
+  let label = n.localName || n.nodeName.toLowerCase();
+  for (let i = 0;i + 1 < n.attributes.length; i += 2) {
+    const value2 = n.attributes[i + 1].trim();
+    if (n.attributes[i] === "id" && value2)
+      label += `#${value2}`;
+    if (n.attributes[i] === "class" && value2)
+      label += value2.split(/\s+/).map((c) => `.${c}`).join("");
+  }
+  return label;
 }
 function formatDomNode(n, expanded, hasChildren) {
   switch (n.nodeType) {
@@ -93218,7 +94321,7 @@ function useDomTree(visibleLines) {
     if (!rootNode)
       return [];
     const out = [];
-    const walk = (id, parentLine, indent) => {
+    const walk = (id, parentLine, indent, inStyle = false) => {
       const n = nodes.get(id);
       if (!n || isWhitespaceText(n))
         return;
@@ -93231,7 +94334,8 @@ function useDomTree(visibleLines) {
         indent,
         text: formatDomNode(n, isExpanded, hasChildren),
         expandable: hasChildren,
-        expanded: isExpanded
+        expanded: isExpanded,
+        ...inStyle && n.nodeType === TEXT_NODE ? { lang: "css" } : {}
       });
       if (!isExpanded)
         return;
@@ -93246,8 +94350,9 @@ function useDomTree(visibleLines) {
         });
         return;
       }
+      const isStyle = n.nodeType === ELEMENT_NODE && (n.localName || n.nodeName).toLowerCase() === "style";
       for (const c of n.children)
-        walk(c, lineId, indent + 1);
+        walk(c, lineId, indent + 1, isStyle);
       if (n.nodeType === ELEMENT_NODE) {
         out.push({
           nodeId: `${lineId}:close`,
@@ -93456,6 +94561,30 @@ function useDomTree(visibleLines) {
     setDomScrollTop,
     selectedDomIndex,
     hasDomNode: (id) => nodes.has(id),
+    isElement: (id) => nodes.get(id)?.nodeType === ELEMENT_NODE,
+    rootId,
+    revealDomNode: (id) => {
+      if (!nodes.has(id))
+        return false;
+      setExpanded((prev) => {
+        const next = new Set(prev);
+        for (let p = nodes.get(id)?.parentId ?? null;p != null; p = nodes.get(p)?.parentId ?? null)
+          next.add(p);
+        return next;
+      });
+      setSelectedDomNodeId(domLineId(id));
+      bump();
+      return true;
+    },
+    ancestorLabels: (id) => {
+      const out = [];
+      for (let p = nodes.get(id)?.parentId ?? null;p != null; p = nodes.get(p)?.parentId ?? null) {
+        const n = nodes.get(p);
+        if (n?.nodeType === ELEMENT_NODE)
+          out.push(elementLabel(n));
+      }
+      return out;
+    },
     loadDocument,
     resetDom,
     handleDomEvent,
@@ -93472,7 +94601,7 @@ var HTML_COLORS = {
   comment: COLORS.htmlComment,
   keyword: COLORS.htmlKeyword
 };
-function highlightDomLine(line, HL = HTML_COLORS) {
+function highlightDomLine(line, HL = HTML_COLORS, css = CSS_COLORS) {
   if (line.startsWith("<!--"))
     return [{ text: line, color: HL.comment }];
   if (line.startsWith("<!DOCTYPE")) {
@@ -93495,7 +94624,11 @@ function highlightDomLine(line, HL = HTML_COLORS) {
     else if (m[3]) {
       out.push({ text: m[0].slice(0, m[0].length - m[3].length - (m[4] ? 1 + m[5].length : 0)) });
       out.push({ text: m[3], color: HL.attr });
-      if (m[4])
+      if (m[4] && m[3].toLowerCase() === "style" && m[5].length > 2) {
+        out.push({ text: "=", color: HL.punct }, { text: '"', color: HL.value });
+        out.push(...highlightCss(m[5].slice(1, -1), true, css));
+        out.push({ text: '"', color: HL.value });
+      } else if (m[4])
         out.push({ text: "=", color: HL.punct }, { text: m[5], color: HL.value });
     } else if (m[6])
       out.push({ text: m[6], color: HL.punct });
@@ -93506,6 +94639,9 @@ function highlightDomLine(line, HL = HTML_COLORS) {
   if (last < line.length)
     out.push({ text: line.slice(last), color: HL.text });
   return out;
+}
+function highlightElementsLine(text, line) {
+  return line.lang === "css" ? highlightCssTextLine(text) : highlightDomLine(text);
 }
 function classifyDomLine(line) {
   if (line.startsWith("<!--"))
@@ -93522,36 +94658,112 @@ function classifyDomLine(line) {
 }
 
 // src/elements/Elements.tsx
+var SIDEBAR_MIN_COLUMNS = 110;
+function sidePaneLayout(height, columns) {
+  if (columns >= SIDEBAR_MIN_COLUMNS) {
+    const paneColumns = clamp(Math.floor(columns * 0.4), 36, 80);
+    return {
+      dock: "right",
+      treeRows: height,
+      treeColumns: columns - paneColumns,
+      paneRows: height,
+      paneColumns
+    };
+  }
+  const paneRows = Math.min(height - 3, Math.max(6, Math.floor(height * 0.45)));
+  return {
+    dock: "bottom",
+    treeRows: height - paneRows,
+    treeColumns: columns,
+    paneRows,
+    paneColumns: columns
+  };
+}
+function paneListRows(layout) {
+  return Math.max(1, layout.paneRows - (layout.dock === "bottom" ? 2 : 1));
+}
 function ElementsPanel(props) {
   const dom = props.dom;
-  return createComponent2(Rows, {
-    get lines() {
-      return dom.flatDom();
-    },
-    get scrollTop() {
-      return dom.domScrollTop();
-    },
-    get visible() {
-      return props.visible;
-    },
-    get selectedId() {
-      return dom.selectedDomNodeId();
-    },
-    get focused() {
-      return props.focused;
-    },
-    get columns() {
-      return props.columns;
-    },
-    classify: classifyDomLine,
-    highlight: highlightDomLine,
-    get onHoverLine() {
-      return props.onHoverLine;
-    },
-    get onClickLine() {
-      return props.onClickLine;
-    }
-  });
+  const layout = () => sidePaneLayout(props.height, props.columns);
+  const right = () => layout().dock === "right";
+  return (() => {
+    var _el$ = createElement("box"), _el$2 = createElement("box"), _el$3 = createElement("box");
+    insertNode(_el$, _el$2);
+    insertNode(_el$, _el$3);
+    setProp(_el$, "flexGrow", 1);
+    setProp(_el$2, "flexDirection", "column");
+    insert(_el$2, createComponent2(Rows, {
+      get lines() {
+        return dom.flatDom();
+      },
+      get scrollTop() {
+        return dom.domScrollTop();
+      },
+      get visible() {
+        return layout().treeRows;
+      },
+      get selectedId() {
+        return dom.selectedDomNodeId();
+      },
+      get focused() {
+        return memo2(() => !!props.focused)() && !props.paneFocused;
+      },
+      get columns() {
+        return layout().treeColumns;
+      },
+      classify: classifyDomLine,
+      highlight: highlightElementsLine,
+      get onHoverLine() {
+        return props.onHoverLine;
+      },
+      get onClickLine() {
+        return props.onClickLine;
+      }
+    }));
+    setProp(_el$3, "flexDirection", "column");
+    insert(_el$3, createComponent2(SidePaneView, {
+      get styles() {
+        return props.styles;
+      },
+      get tab() {
+        return props.tab;
+      },
+      get focused() {
+        return memo2(() => !!props.focused)() && props.paneFocused;
+      },
+      get width() {
+        return layout().paneColumns - (right() ? 2 : 0);
+      },
+      get rows() {
+        return paneListRows(layout());
+      },
+      get onClickLine() {
+        return props.onClickStyleLine;
+      }
+    }));
+    effect((_p$) => {
+      var _v$ = right() ? "row" : "column", _v$2 = layout().treeColumns, _v$3 = layout().treeRows, _v$4 = layout().paneColumns, _v$5 = layout().paneRows, _v$6 = [right() ? "left" : "top"], _v$7 = props.focused && props.paneFocused ? COLORS.cyanBright : COLORS.border, _v$8 = right() ? 1 : 0;
+      _v$ !== _p$.e && (_p$.e = setProp(_el$, "flexDirection", _v$, _p$.e));
+      _v$2 !== _p$.t && (_p$.t = setProp(_el$2, "width", _v$2, _p$.t));
+      _v$3 !== _p$.a && (_p$.a = setProp(_el$2, "height", _v$3, _p$.a));
+      _v$4 !== _p$.o && (_p$.o = setProp(_el$3, "width", _v$4, _p$.o));
+      _v$5 !== _p$.i && (_p$.i = setProp(_el$3, "height", _v$5, _p$.i));
+      _v$6 !== _p$.n && (_p$.n = setProp(_el$3, "border", _v$6, _p$.n));
+      _v$7 !== _p$.s && (_p$.s = setProp(_el$3, "borderColor", _v$7, _p$.s));
+      _v$8 !== _p$.h && (_p$.h = setProp(_el$3, "paddingLeft", _v$8, _p$.h));
+      return _p$;
+    }, {
+      e: undefined,
+      t: undefined,
+      a: undefined,
+      o: undefined,
+      i: undefined,
+      n: undefined,
+      s: undefined,
+      h: undefined
+    });
+    return _el$;
+  })();
 }
 function handleElementsKey(key, input, ctx) {
   const dom = ctx.dom;
@@ -93587,6 +94799,25 @@ function handleElementsKey(key, input, ctx) {
       return true;
   }
   return false;
+}
+
+// src/elements/inspect.ts
+async function nodeAtLocation(client, x, y) {
+  const DOM = client?.DOM;
+  if (!DOM)
+    return null;
+  const hit = await DOM.getNodeForLocation({
+    x: Math.round(x),
+    y: Math.round(y),
+    includeUserAgentShadowDOM: false,
+    ignorePointerEventsNone: true
+  });
+  if (hit?.nodeId)
+    return hit.nodeId;
+  if (!hit?.backendNodeId)
+    return null;
+  const pushed = await DOM.pushNodesByBackendIdsToFrontend({ backendNodeIds: [hit.backendNodeId] });
+  return pushed?.nodeIds?.[0] || null;
 }
 
 // src/elements/events.ts
@@ -93657,8 +94888,43 @@ function createElementsPlugin(deps) {
     apiVersion: 1,
     activate(host) {
       const dom = useDomTree(deps.page);
+      let documentSignal;
       const [client, setClient] = createSignal(null);
       const [hoveredLineId, setHoveredLineId] = createSignal(null);
+      const [size, setSize] = createSignal({
+        height: deps.page(),
+        columns: 80
+      });
+      const layout = createMemo(() => sidePaneLayout(size().height, size().columns));
+      const treeRows = () => layout().treeRows;
+      const [paneFocused, setPaneFocused] = createSignal(false);
+      const [tab] = createSignal("styles");
+      let stylesSeq = 0;
+      const refreshStyles = async (keepCursor = false) => {
+        const seq = ++stylesSeq;
+        const c = client();
+        const id = parseDomLineId(dom.selectedDomNodeId());
+        if (!c || id == null || !dom.isElement(id))
+          return styles.clear("(select an element)");
+        try {
+          const matched = await getMatchedStyles(c, id);
+          if (seq === stylesSeq)
+            styles.setPane(buildStylePane(matched, dom.ancestorLabels(id)), {
+              keepCursor
+            });
+        } catch (err) {
+          if (seq === stylesSeq)
+            styles.clear(`(styles unavailable: ${String(err)})`);
+        }
+      };
+      const styles = createStyles({
+        write: async (block, decls) => {
+          await setStyleText(client(), block, decls);
+          await refreshStyles(true);
+        },
+        copy: host.copy,
+        setStatus: deps.setStatus
+      });
       const api = {
         getDocument: () => getDocument(client()),
         requestChildNodes: (nodeId) => requestChildNodes(client(), nodeId)
@@ -93672,48 +94938,261 @@ function createElementsPlugin(deps) {
             host.log(`[dom] ! ${String(err)}`);
         }
       };
+      let pendingInspect = deps.inspect;
+      const inspectInitial = async (c) => {
+        const at = pendingInspect;
+        if (!at || c !== client())
+          return;
+        pendingInspect = undefined;
+        try {
+          const id = await nodeAtLocation(c, at.x, at.y);
+          if (id == null || !dom.revealDomNode(id))
+            deps.setStatus(`no element at ${at.x},${at.y}`);
+        } catch (err) {
+          host.log(`[dom] inspect ! ${String(err)}`);
+        }
+      };
+      const selected = () => {
+        const c = client(), nodeId = parseDomLineId(dom.selectedDomNodeId());
+        if (!c || !nodeId || !dom.isElement(nodeId))
+          throw Error("Select an element");
+        return {
+          c,
+          nodeId
+        };
+      };
       const panel = host.panels.register({
         id: "main",
         title: "Elements",
         icon: ICONS.code,
         color: COLORS.cyanBright,
         key: "e",
-        hints: ["j/k select", "z expand", "y copy html", "c reload"],
+        itemIndex: dom.selectedDomIndex,
+        items: () => dom.flatDom().map((line) => ({
+          label: line.text,
+          select: () => {
+            setPaneFocused(false);
+            dom.setSelectedDomNodeId(line.nodeId);
+          }
+        })),
+        commands: {
+          edit: async () => {
+            const {
+              c,
+              nodeId
+            } = selected();
+            const signal = documentSignal;
+            if (!signal)
+              throw Error("No document");
+            const {
+              outerHTML
+            } = await c.DOM.getOuterHTML({
+              nodeId
+            });
+            const result = await edit(outerHTML, "html", signal);
+            if (!signal.aborted && result != null && result !== outerHTML)
+              await c.DOM.setOuterHTML({
+                nodeId,
+                outerHTML: result
+              });
+          },
+          changes: () => {
+            host.log(styles.changes() || "No changes for this element");
+          },
+          inspect: async (selector) => {
+            const c = client();
+            if (!c)
+              throw Error("Attach first");
+            const root = dom.rootId();
+            if (!root)
+              throw Error("Wait for the document");
+            const {
+              nodeId
+            } = await c.DOM.querySelector({
+              nodeId: root,
+              selector
+            });
+            if (!nodeId || !dom.revealDomNode(nodeId))
+              throw Error("Element not found");
+            setPaneFocused(false);
+          },
+          scroll: () => {
+            const {
+              c,
+              nodeId
+            } = selected();
+            return c.DOM.scrollIntoViewIfNeeded({
+              nodeId
+            });
+          },
+          listeners: async () => {
+            const {
+              c,
+              nodeId
+            } = selected();
+            const {
+              object
+            } = await c.DOM.resolveNode({
+              nodeId
+            });
+            const objectId = object.objectId;
+            if (!objectId)
+              throw Error("No element object");
+            try {
+              const {
+                listeners
+              } = await c.DOMDebugger.getEventListeners({
+                objectId
+              });
+              host.log(listeners.map((l) => `${l.type} ${l.useCapture ? "capture" : "bubble"} ${l.passive ? "passive" : ""} script ${l.scriptId}:${l.lineNumber + 1}`).join(`
+`) || "No listeners");
+            } finally {
+              await c.Runtime.releaseObject({
+                objectId
+              });
+            }
+          },
+          accessibility: async () => {
+            const {
+              c,
+              nodeId
+            } = selected();
+            const {
+              nodes
+            } = await c.Accessibility.getPartialAXTree({
+              nodeId,
+              fetchRelatives: false
+            });
+            host.log(nodes.map((n) => `${n.role?.value ?? "unknown"} ${n.name?.value ?? ""} ${n.ignored ? "ignored" : ""}`).join(`
+`) || "No accessibility node");
+          },
+          focus: () => {
+            const {
+              c,
+              nodeId
+            } = selected();
+            return c.DOM.focus({
+              nodeId
+            });
+          },
+          force: async (value2) => {
+            const {
+              c,
+              nodeId
+            } = selected();
+            await c.CSS.forcePseudoState({
+              nodeId,
+              forcedPseudoClasses: value2 === "reset" ? [] : value2.split(/\s+/).map((v) => v.replace(/^:/, ""))
+            });
+            await refreshStyles(true);
+          },
+          computed: async (filter) => {
+            const {
+              c,
+              nodeId
+            } = selected();
+            const {
+              computedStyle
+            } = await c.CSS.getComputedStyleForNode({
+              nodeId
+            });
+            host.log(computedStyle.filter((p) => p.name.includes(filter)).map((p) => `${p.name}: ${p.value}`).join(`
+`));
+          },
+          box: async () => {
+            const {
+              c,
+              nodeId
+            } = selected();
+            const {
+              model
+            } = await c.DOM.getBoxModel({
+              nodeId
+            });
+            host.log(["content", "padding", "border", "margin"].map((k) => {
+              const q = model[k];
+              return `${k}: ${Math.round(q[2] - q[0])} \xD7 ${Math.round(q[5] - q[1])}`;
+            }).join(`
+`));
+          }
+        },
+        hints: () => paneFocused() ? ["tab tree", "enter edit", "i insert", "t toggle", "x delete", "y copy rule"] : ["j/k select", "z expand", "y copy html", "c reload", "tab styles"],
+        capturesInput: styles.editing,
+        footer: () => styles.editing() && createComponent2(StyleEditInput, {
+          styles
+        }),
         range: () => ({
           start: Math.min(dom.domScrollTop(), Math.max(0, dom.flatDom().length - 1)),
-          end: Math.min(dom.flatDom().length, dom.domScrollTop() + deps.page()),
+          end: Math.min(dom.flatDom().length, dom.domScrollTop() + treeRows()),
           total: dom.flatDom().length,
           follow: null
         }),
-        view: (props) => createComponent2(ElementsPanel, {
-          dom,
-          get focused() {
-            return props.focused;
-          },
-          get visible() {
-            return props.height;
-          },
-          get columns() {
-            return props.columns;
-          },
-          onHoverLine: setHoveredLineId,
-          onClickLine: (id) => {
-            props.requestFocus();
-            dom.setSelectedDomNodeId(id);
+        view: (props) => {
+          createEffect(() => setSize({
+            height: props.height,
+            columns: props.columns
+          }));
+          return createComponent2(ElementsPanel, {
+            dom,
+            styles,
+            get tab() {
+              return tab();
+            },
+            get paneFocused() {
+              return paneFocused();
+            },
+            get focused() {
+              return props.focused;
+            },
+            get height() {
+              return props.height;
+            },
+            get columns() {
+              return props.columns;
+            },
+            onHoverLine: setHoveredLineId,
+            onClickLine: (id) => {
+              props.requestFocus();
+              setPaneFocused(false);
+              dom.setSelectedDomNodeId(id);
+            },
+            onClickStyleLine: (line) => {
+              props.requestFocus();
+              setPaneFocused(true);
+              styles.setCursor(line);
+            }
+          });
+        },
+        onKey: (key, input) => {
+          if (!styles.editing() && (key.name === "tab" || input === "\t")) {
+            setPaneFocused((f) => !f);
+            return true;
           }
-        }),
-        onKey: (key, input) => handleElementsKey(key, input, {
-          dom,
-          page: deps.page(),
-          api,
-          getOuterHTML: (id) => getOuterHTML(client(), id),
-          copy: host.copy,
-          reload: () => void reload(),
-          clearHover: () => setHoveredLineId(null),
-          setStatus: deps.setStatus
-        })
+          if (paneFocused()) {
+            const wasEditing = styles.editing();
+            const handled = styles.onKey(key, input);
+            if (!wasEditing && styles.editing())
+              key.preventDefault();
+            return handled;
+          }
+          return handleElementsKey(key, input, {
+            dom,
+            page: treeRows(),
+            api,
+            getOuterHTML: (id) => getOuterHTML(client(), id),
+            copy: host.copy,
+            reload: () => void reload(),
+            clearHover: () => setHoveredLineId(null),
+            setStatus: deps.setStatus
+          });
+        }
       });
-      keepSelectionVisible(panel, () => dom.flatDom().length, dom.selectedDomIndex, deps.page, dom.setDomScrollTop);
+      keepSelectionVisible(panel, () => dom.flatDom().length, dom.selectedDomIndex, treeRows, dom.setDomScrollTop);
+      createEffect(() => styles.setRows(paneListRows(layout())));
+      createEffect(on([() => parseDomLineId(dom.selectedDomNodeId()), client, panel.visible], ([, , visible]) => {
+        if (visible)
+          refreshStyles();
+      }));
       const highlightTarget = createMemo(() => {
         if (!client() || !panel.visible())
           return null;
@@ -93732,6 +95211,9 @@ function createElementsPlugin(deps) {
         });
       }));
       host.onTarget((target) => {
+        target.onDocument((doc) => {
+          documentSignal = doc.signal;
+        });
         dom.resetDom();
         highlighted = null;
         setClient(target.client);
@@ -93750,7 +95232,7 @@ function createElementsPlugin(deps) {
             return void reload();
           dom.handleDomEvent(ev);
         });
-        reload();
+        reload().then(() => inspectInitial(target.client));
       });
     }
   });
@@ -93798,7 +95280,8 @@ function keyValueNode(parentId, key, value2, opts = {}) {
     label: `${key} = ${preview(value2)}`,
     children: short ? undefined : valueLines(id, value2, opts.extra),
     copy: value2,
-    remove: opts.remove
+    remove: opts.remove,
+    update: opts.update
   };
 }
 function infoNode(parentId, text) {
@@ -93818,12 +95301,17 @@ function useApplication(roots, visibleLines, defaultExpanded) {
       next.delete(id);
     return next;
   });
-  const startLoad = (node) => {
+  const seq = new Map;
+  const startLoad = (node, keepStale = false) => {
     if (!node.load)
       return;
     const gen = generation;
-    setLoad(node.id, { status: "loading" });
-    node.load().then((nodes) => gen === generation && setLoad(node.id, { status: "ok", nodes })).catch((err) => gen === generation && setLoad(node.id, { status: "error", error: String(err?.message ?? err) }));
+    const n = (seq.get(node.id) ?? 0) + 1;
+    seq.set(node.id, n);
+    const current = () => gen === generation && seq.get(node.id) === n;
+    if (!keepStale)
+      setLoad(node.id, { status: "loading" });
+    node.load().then((nodes) => current() && setLoad(node.id, { status: "ok", nodes })).catch((err) => current() && setLoad(node.id, { status: "error", error: String(err?.message ?? err) }));
   };
   const view = createMemo(() => {
     const exp = expanded();
@@ -93858,7 +95346,7 @@ function useApplication(roots, visibleLines, defaultExpanded) {
       walk(r, null, 0);
     return { flat: out, byId, toLoad };
   });
-  createEffect(on(view, (v) => v.toLoad.forEach(startLoad)));
+  createEffect(on(view, (v) => v.toLoad.forEach((n) => startLoad(n))));
   const flatApp = () => view().flat;
   const selectedAppIndex = createMemo(() => {
     const flat = flatApp();
@@ -93893,10 +95381,15 @@ function useApplication(roots, visibleLines, defaultExpanded) {
       return line ? nodeOf(line.nodeId) : undefined;
     },
     invalidate: (id) => {
-      if (id)
-        return setLoad(id, null);
-      generation++;
-      setLoaded(new Map);
+      const ids = id ? [id] : [...loaded().keys()];
+      const exp = expanded();
+      for (const nid of ids) {
+        const node = nodeOf(`${APP_LINE_PREFIX}${nid}`);
+        if (node?.load && exp.has(nid) && loaded().get(nid)?.status === "ok")
+          startLoad(node, true);
+        else
+          setLoad(nid, null);
+      }
     },
     resetApp: () => {
       generation++;
@@ -93956,7 +95449,15 @@ var SECTION_TITLES = new Set([
   "Reporting API",
   ...BACKGROUND_SERVICES.map(([, t]) => t)
 ]);
-var DEFAULT_EXPANDED = ["application", "storage", "background", "frames"];
+var DEFAULT_EXPANDED = [
+  "application",
+  "storage",
+  "background",
+  "frames",
+  "storage/local",
+  "storage/session",
+  "storage/cookies"
+];
 function formatBytes(n) {
   if (!Number.isFinite(n))
     return String(n);
@@ -94068,6 +95569,13 @@ function createApplicationSources(getClient, invalidate) {
         setPageOrigin(p.frame?.securityOrigin ?? "");
         invalidate();
       }
+    });
+    onEv("Page.domContentEventFired", () => invalidate());
+    onEv("Page.loadEventFired", () => invalidate());
+    onEv("Network.responseReceivedExtraInfo", (p) => {
+      const headers = Object.keys(p.headers ?? {}).map((h) => h.toLowerCase());
+      if (headers.includes("set-cookie"))
+        invalidate("storage/cookies");
     });
     onEv("ServiceWorker.workerRegistrationUpdated", (p) => {
       for (const r of p.registrations ?? [])
@@ -94226,7 +95734,10 @@ function createApplicationSources(getClient, invalidate) {
         const origin = await getOrigin();
         const storageId = { securityOrigin: origin, isLocalStorage: isLocal };
         const res = await send("DOMStorage.getDOMStorageItems", { storageId });
-        return (res?.entries ?? []).sort(([a], [b]) => a.localeCompare(b)).map(([key, value2]) => keyValueNode(id, key, value2, { remove: () => send("DOMStorage.removeDOMStorageItem", { storageId, key }) }));
+        return (res?.entries ?? []).sort(([a], [b]) => a.localeCompare(b)).map(([key, value2]) => keyValueNode(id, key, value2, {
+          remove: () => send("DOMStorage.removeDOMStorageItem", { storageId, key }),
+          update: (value2) => send("DOMStorage.setDOMStorageItem", { storageId, key, value: value2 })
+        }));
       }
     };
   };
@@ -94783,6 +96294,7 @@ function handleApplicationKey(key, input, ctx) {
 }
 
 // src/application/plugin.tsx
+var COOKIE_POLL_MS = 2000;
 function createApplicationPlugin(deps) {
   return definePlugin({
     id: "application",
@@ -94802,6 +96314,19 @@ function createApplicationPlugin(deps) {
         icon: ICONS.database,
         color: COLORS.greenBright,
         key: "a",
+        itemIndex: app.selectedAppIndex,
+        commands: {
+          set: async (value2) => {
+            const node = app.selectedNode();
+            if (!node?.update)
+              throw Error("Select a local or session storage entry");
+            await node.update(value2);
+          }
+        },
+        items: () => app.flatApp().map((line) => ({
+          label: line.text,
+          select: () => app.setSelectedAppNodeId(line.nodeId)
+        })),
         hints: ["j/k select", "z expand", "Enter run", "x delete", "c reload"],
         range: () => ({
           start: Math.min(app.appScrollTop(), Math.max(0, app.flatApp().length - 1)),
@@ -94824,6 +96349,7 @@ function createApplicationPlugin(deps) {
           onClickLine: (id) => {
             props.requestFocus();
             app.setSelectedAppNodeId(id);
+            app.toggleAppExpandSelected();
           }
         }),
         onKey: (key, input) => handleApplicationKey(key, input, {
@@ -94839,6 +96365,11 @@ function createApplicationPlugin(deps) {
         if (visible && client())
           reload();
       }));
+      const poll = setInterval(() => {
+        if (panel.visible() && client())
+          app.invalidate("storage/cookies");
+      }, COOKIE_POLL_MS);
+      onCleanup(() => clearInterval(poll));
       host.onTarget((target) => {
         reset();
         setClient(target.client);
@@ -94973,7 +96504,7 @@ init_index_bun();
 init_index_bun();
 init_index_bun();
 init_server();
-import { TextAttributes as TextAttributes5 } from "@opentui/core";
+import { TextAttributes as TextAttributes6 } from "@opentui/core";
 function createTreePanel(opts, register, copy) {
   const [nodes, setNodesSignal] = createSignal([]);
   const [collapsed, setCollapsed] = createSignal(new Set);
@@ -95112,7 +96643,7 @@ function createTreePanel(opts, register, copy) {
               return props.focused;
             },
             get columns() {
-              return props.columns - Math.ceil(detailWidth() / 0.67);
+              return props.columns - detailWidth();
             },
             classify: (_, line) => {
               const n = byId().get(line.nodeId);
@@ -95144,7 +96675,7 @@ function createTreePanel(opts, register, copy) {
                   var _el$7 = createElement("text");
                   setProp(_el$7, "wrapMode", "none");
                   insert(_el$7, () => truncate(line, detailWidth() - 2));
-                  effect((_$p) => setProp(_el$7, "attributes", line.startsWith("(") ? TextAttributes5.DIM : 0, _$p));
+                  effect((_$p) => setProp(_el$7, "attributes", line.startsWith("(") ? TextAttributes6.DIM : 0, _$p));
                   return _el$7;
                 })()
               }));
@@ -95479,7 +97010,7 @@ function App(props) {
   const [helpOpen, setHelpOpen] = createSignal(false);
   const [targetScrollTop, setTargetScrollTop] = createSignal(0);
   const [sidebarVisible, setSidebarVisible] = createSignal(opts.sidebar !== false);
-  const panelColumns = () => sidebarVisible() ? columns() : Math.floor(columns() / 0.67);
+  const panelColumns = () => Math.max(10, columns() - (sidebarVisible() ? Math.floor(columns() * 0.33) : 0) - 2);
   let leaderPending = false;
   let isAttaching = false;
   const mainHeight = () => Math.max(1, safeRows());
@@ -95528,11 +97059,12 @@ function App(props) {
     setStatus
   }), createElementsPlugin({
     page: visibleLines,
-    setStatus
+    setStatus,
+    inspect: opts.inspect
   }), createApplicationPlugin({
     page: visibleLines,
     setStatus
-  })];
+  }), monitor];
   for (const p of builtins)
     activate(p);
   onMount(() => {
@@ -95571,6 +97103,19 @@ function App(props) {
     wb.endTarget();
     detach().finally(() => renderer.destroy());
   };
+  let initialPanelPending = true;
+  const initialPanel = () => {
+    if (!initialPanelPending)
+      return;
+    initialPanelPending = false;
+    const want = (opts.panel ?? (opts.inspect ? "elements" : undefined))?.toLowerCase();
+    if (!want)
+      return;
+    const match = wb.panels().find((p) => [p.id, p.pluginId, p.title, p.key].some((n) => n?.toLowerCase() === want));
+    if (!match)
+      logText(`[panel] no panel named: ${opts.panel}`);
+    return match?.id;
+  };
   const attachByIndex = async (index) => {
     if (isAttaching)
       return;
@@ -95595,8 +97140,9 @@ function App(props) {
       setAttachedIndex(index);
       logs.appendTextLog(`[attached] ${title}`);
       setStatus(`attached: ${title}  |  ${host()}:${opts.port}`);
+      setSidebarVisible(false);
       setFocus("main");
-      wb.selectPanel("logs.main");
+      wb.selectPanel(initialPanel() ?? "logs.main");
     } finally {
       isAttaching = false;
     }
@@ -95630,6 +97176,114 @@ function App(props) {
     });
   }));
   const activePanel = wb.activePanel;
+  const marks = new Map;
+  const back = [], forward = [];
+  wb.createHost("navigation").onTarget((target) => {
+    target.signal.addEventListener("abort", () => {
+      marks.clear();
+      back.length = forward.length = 0;
+    }, {
+      once: true
+    });
+  });
+  function position() {
+    const p = activePanel();
+    if (!p)
+      return;
+    const item = p.items?.()[p.itemIndex?.() ?? -1];
+    return () => {
+      wb.selectPanel(p.id);
+      setFocus("main");
+      item?.select();
+    };
+  }
+  function jump(to, stack = back, clear = true) {
+    if (!to)
+      return report("No jump available");
+    const here = position();
+    if (here)
+      stack.push(here);
+    if (stack.length > 100)
+      stack.shift();
+    if (clear)
+      forward.length = 0;
+    to();
+  }
+  const message = wb.createHost("command").status;
+  const report = (text) => message.set(text);
+  const history = [];
+  let historyIndex = 0;
+  let draft = "";
+  let completing = false;
+  const [choice, setChoice] = createSignal(0);
+  const commands = () => ({
+    ...browserCommands(getClient, report),
+    source: async () => editor("source", await source(activePanel()?.sourceLocation?.())),
+    breakpoint: async () => editor("breakpoint", await source(activePanel()?.sourceLocation?.())),
+    debug: () => {
+      const i = attachedIndex();
+      if (i == null)
+        throw Error("Attach to a tab first");
+      return editor("debug", {
+        port: opts.port,
+        url: targets()[i]?.url
+      });
+    },
+    ...Object.fromEntries(wb.panels().map((p) => [p.title.toLowerCase(), () => {
+      wb.selectPanel(p.id);
+      setFocus("main");
+    }])),
+    help: () => setHelpOpen(true),
+    clear: logs.clearLogs,
+    eval: (expr) => runEval(getClient(), expr, logs),
+    ...activePanel()?.commands
+  });
+  const matches = createMemo(() => {
+    if (!evalOpen())
+      return [];
+    const q = evalText();
+    if (q.startsWith("find ")) {
+      const query = q.slice(5);
+      const tabs = targets().map((t, i) => ({
+        label: `Tab ${t.title} ${t.url}`,
+        select: () => void attachByIndex(i)
+      }));
+      return [...tabs, ...wb.panels().flatMap((p) => (p.items?.() ?? []).map((item) => ({
+        label: `${p.title} ${item.label}`,
+        select: () => jump(() => {
+          wb.selectPanel(p.id);
+          setFocus("main");
+          item.select();
+        })
+      })))].filter((item) => fuzzy(item.label, query)).slice(0, 50);
+    }
+    if (q.includes(" "))
+      return [];
+    return ["find", ...Object.keys(commands())].filter((name) => fuzzy(name, q)).sort((a, b) => Number(b.startsWith(q)) - Number(a.startsWith(q))).map((label) => ({
+      label,
+      select: () => setEvalText(label + " ")
+    }));
+  });
+  function prompt(initial = "") {
+    completing = false;
+    historyIndex = history.length;
+    setChoice(0);
+    setEvalText(initial);
+    setEvalOpen(true);
+  }
+  async function execute(line) {
+    const [name, ...rest] = line.trim().split(" ");
+    const actions = commands();
+    try {
+      if (name && Object.hasOwn(actions, name))
+        await actions[name](rest.join(" "));
+      else
+        await runEval(getClient(), line, logs);
+    } catch (err) {
+      report(String(err));
+    }
+  }
+  let pending = "";
   const panelKey = (key, input) => {
     const p = activePanel();
     return p?.onKey ? wb.guard(p.pluginId, "onKey", () => p.onKey(key, input), false) : false;
@@ -95655,14 +97309,52 @@ function App(props) {
       return;
     }
     if (evalOpen()) {
+      if (key.name === "tab") {
+        key.preventDefault();
+        const list = matches();
+        if (list.length && (completing || key.shift || evalText().startsWith("find ")))
+          setChoice((i) => (i + (key.shift ? -1 : 1) + list.length) % list.length);
+        completing = true;
+        return;
+      }
+      if (key.name === "up" || key.name === "down") {
+        key.preventDefault();
+        if (historyIndex === history.length)
+          draft = evalText();
+        historyIndex = clamp(historyIndex + (key.name === "up" ? -1 : 1), 0, history.length);
+        completing = false;
+        setEvalText(history[historyIndex] ?? draft);
+        setChoice(0);
+        return;
+      }
       if (key.name === "escape") {
         setEvalOpen(false);
         setEvalText("");
       } else if (key.name === "return") {
         const expr = evalText();
+        const match = matches()[choice()];
+        if (expr.startsWith("find ")) {
+          if (match) {
+            setEvalOpen(false);
+            match.select();
+          }
+          return;
+        }
+        if (match && (completing || expr === "find")) {
+          completing = false;
+          match.select();
+          setChoice(0);
+          return;
+        }
+        if (expr.trim() && history.at(-1) !== expr) {
+          history.push(expr);
+          if (history.length > 200)
+            history.shift();
+        }
         setEvalText("");
         setEvalOpen(false);
-        runEval(getClient(), expr, logs);
+        if (expr.trim())
+          execute(expr);
       }
       return;
     }
@@ -95676,6 +97368,46 @@ function App(props) {
       key.preventDefault();
       return;
     }
+    message.set(null);
+    if (pending) {
+      const sequence = pending + input;
+      pending = "";
+      if (key.name === "escape")
+        return;
+      if (/^m[a-z]$/.test(sequence)) {
+        const here = position();
+        if (here)
+          marks.set(input, here);
+        return;
+      }
+      if (/^'[a-z]$/.test(sequence))
+        return jump(marks.get(input));
+      if (sequence === "gd") {
+        execute("source");
+        return;
+      }
+      if (sequence === "gg" || /^\d+[jkG]$/.test(sequence)) {
+        if (focus() === "main")
+          panelKey(key, sequence);
+        else
+          setSelectedIndex(clamp(movementTarget(key, sequence, selectedIndex(), visibleTargetItems()), 0, Math.max(0, targets().length - 1)));
+        return;
+      }
+      if (/^\d+$/.test(sequence)) {
+        pending = sequence.slice(0, 6);
+        report(pending);
+        return;
+      }
+    }
+    if (key.ctrl && input === "o")
+      return jump(back.pop(), forward, false);
+    if (key.ctrl && input === "i")
+      return jump(forward.pop(), back, false);
+    if (!key.ctrl && !key.meta && (input === "g" || input === "m" || input === "'" || /^[1-9]$/.test(input)) && !leaderPending && !wb.panels().some((p) => p.key === input)) {
+      pending = input;
+      report(input);
+      return;
+    }
     if (input === "?") {
       setHelpOpen(true);
       key.preventDefault();
@@ -95685,8 +97417,7 @@ function App(props) {
       if (action === "toggleSidebar") {
         const next = !sidebarVisible();
         setSidebarVisible(next);
-        if (!next)
-          setFocus("main");
+        setFocus(next ? "sidebar" : "main");
       } else if (action === "cycleSidebar") {
         setSidebarVisible(true);
         wb.cycleSidebar();
@@ -95704,6 +97435,14 @@ function App(props) {
       const hit = actions.find(([, b]) => b.leader && matchCombo(b.combo, key));
       if (hit)
         runAction(hit[0]);
+      else if (input === "f")
+        prompt("find ");
+      else if (input === "c")
+        prompt();
+      else if (input === "b")
+        execute("breakpoint");
+      else if (input === "d")
+        execute("debug");
       key.preventDefault();
       return;
     }
@@ -95726,13 +97465,16 @@ function App(props) {
       exit();
       return;
     }
+    if (key.ctrl && (input === "r" || input === "a" || input === "x") && focus() === "main") {
+      panelKey(key, input);
+      return;
+    }
     if (input === "r") {
       refreshTargets();
       return;
     }
     if (input === ":") {
-      setEvalOpen(true);
-      setEvalText("");
+      prompt();
       key.preventDefault();
       return;
     }
@@ -95743,6 +97485,11 @@ function App(props) {
           return;
       } else {
         const max = Math.max(0, targets().length - 1);
+        const target = movementTarget(key, input, selectedIndex(), visibleTargetItems());
+        if (target != null) {
+          setSelectedIndex(clamp(target, 0, max));
+          return;
+        }
         if (key.name === "up" || input === "k") {
           setSelectedIndex((i) => clamp(i - 1, 0, max));
           return;
@@ -95759,9 +97506,9 @@ function App(props) {
     } else {
       const shortcut = wb.panels().find((p) => p.key && p.key === input);
       if (shortcut)
-        return void wb.selectPanel(shortcut.id);
+        return jump(() => wb.selectPanel(shortcut.id));
       if (input === "[" || input === "]")
-        return void wb.cyclePanel(input === "]" ? 1 : -1);
+        return jump(() => wb.cyclePanel(input === "]" ? 1 : -1));
       if (panelKey(key, input))
         return;
     }
@@ -95822,7 +97569,7 @@ function App(props) {
       setProp(_el$, "wrapMode", "none");
       insert(_el$, status);
       effect((_p$) => {
-        var _v$ = COLORS.cyan, _v$2 = TextAttributes6.DIM;
+        var _v$ = COLORS.cyan, _v$2 = TextAttributes7.DIM;
         _v$ !== _p$.e && (_p$.e = setProp(_el$, "fg", _v$, _p$.e));
         _v$2 !== _p$.t && (_p$.t = setProp(_el$, "attributes", _v$2, _p$.t));
         return _p$;
@@ -95878,19 +97625,19 @@ function App(props) {
             });
           },
           children: (sidebar) => (() => {
-            var _el$0 = createElement("box"), _el$1 = createElement("text");
-            insertNode(_el$0, _el$1);
-            setProp(_el$0, "flexDirection", "column");
-            setProp(_el$0, "border", ["right"]);
-            setProp(_el$1, "wrapMode", "none");
-            insert(_el$1, () => truncate(`${sidebar.title}  (q back to Targets)`, sidebarWidth() - 1));
-            insert(_el$0, () => untrack(() => sidebar.view(sidebarViewProps)), null);
+            var _el$1 = createElement("box"), _el$10 = createElement("text");
+            insertNode(_el$1, _el$10);
+            setProp(_el$1, "flexDirection", "column");
+            setProp(_el$1, "border", ["right"]);
+            setProp(_el$10, "wrapMode", "none");
+            insert(_el$10, () => truncate(`${sidebar.title}  (q back to Targets)`, sidebarWidth() - 1));
+            insert(_el$1, () => untrack(() => sidebar.view(sidebarViewProps)), null);
             effect((_p$) => {
-              var _v$8 = sidebarWidth(), _v$9 = COLORS.border, _v$0 = TextAttributes6.BOLD, _v$1 = COLORS.cyanBright;
-              _v$8 !== _p$.e && (_p$.e = setProp(_el$0, "width", _v$8, _p$.e));
-              _v$9 !== _p$.t && (_p$.t = setProp(_el$0, "borderColor", _v$9, _p$.t));
-              _v$0 !== _p$.a && (_p$.a = setProp(_el$1, "attributes", _v$0, _p$.a));
-              _v$1 !== _p$.o && (_p$.o = setProp(_el$1, "fg", _v$1, _p$.o));
+              var _v$8 = sidebarWidth(), _v$9 = COLORS.border, _v$0 = TextAttributes7.BOLD, _v$1 = COLORS.cyanBright;
+              _v$8 !== _p$.e && (_p$.e = setProp(_el$1, "width", _v$8, _p$.e));
+              _v$9 !== _p$.t && (_p$.t = setProp(_el$1, "borderColor", _v$9, _p$.t));
+              _v$0 !== _p$.a && (_p$.a = setProp(_el$10, "attributes", _v$0, _p$.a));
+              _v$1 !== _p$.o && (_p$.o = setProp(_el$10, "fg", _v$1, _p$.o));
               return _p$;
             }, {
               e: undefined,
@@ -95898,7 +97645,7 @@ function App(props) {
               a: undefined,
               o: undefined
             });
-            return _el$0;
+            return _el$1;
           })()
         });
       }
@@ -95921,24 +97668,24 @@ function App(props) {
           return i() > 0;
         },
         get children() {
-          var _el$10 = createElement("span");
-          insertNode(_el$10, createTextNode(` \u2502 `));
-          effect((_$p) => setProp(_el$10, "style", {
+          var _el$11 = createElement("span");
+          insertNode(_el$11, createTextNode(` \u2502 `));
+          effect((_$p) => setProp(_el$11, "style", {
             fg: COLORS.gray
           }, _$p));
-          return _el$10;
+          return _el$11;
         }
       }), (() => {
-        var _el$12 = createElement("span");
-        insert(_el$12, (() => {
-          var _c$4 = memo2(() => !!p.icon);
-          return () => _c$4() ? `${p.icon} ${p.title}` : p.title;
+        var _el$13 = createElement("span");
+        insert(_el$13, (() => {
+          var _c$5 = memo2(() => !!p.icon);
+          return () => _c$5() ? `${p.icon} ${p.title}` : p.title;
         })());
-        effect((_$p) => setProp(_el$12, "style", {
+        effect((_$p) => setProp(_el$13, "style", {
           fg: activePanel()?.id === p.id ? p.color ?? COLORS.white : COLORS.gray,
-          attributes: activePanel()?.id === p.id ? TextAttributes6.BOLD : TextAttributes6.NONE
+          attributes: activePanel()?.id === p.id ? TextAttributes7.BOLD : TextAttributes7.NONE
         }, _$p));
-        return _el$12;
+        return _el$13;
       })()]
     }), _el$6);
     insert(_el$7, (() => {
@@ -95947,7 +97694,7 @@ function App(props) {
     })());
     insert(_el$8, (() => {
       var _c$2 = memo2(() => range()?.follow == null);
-      return () => _c$2() ? "" : memo2(() => !!range().follow)() ? ` ${ICONS.connected} follow` : ` ${ICONS.disconnected} paused`;
+      return () => _c$2() ? "" : memo2(() => !!range()?.follow)() ? ` ${ICONS.connected} follow` : ` ${ICONS.disconnected} paused`;
     })());
     insert(_el$9, (() => {
       var _c$3 = memo2(() => focus() === "main");
@@ -95959,16 +97706,16 @@ function App(props) {
       },
       keyed: true,
       children: (p) => (() => {
-        var _el$13 = createElement("box");
-        setProp(_el$13, "flexDirection", "column");
-        setProp(_el$13, "flexGrow", 1);
-        insert(_el$13, () => untrack(() => wb.guard(p.pluginId, "view", () => p.view(viewProps), (() => {
-          var _el$14 = createElement("text");
-          insert(_el$14, () => `${p.title} failed to render; see Logs`);
-          effect((_$p) => setProp(_el$14, "fg", COLORS.red, _$p));
-          return _el$14;
+        var _el$14 = createElement("box");
+        setProp(_el$14, "flexDirection", "column");
+        setProp(_el$14, "flexGrow", 1);
+        insert(_el$14, () => untrack(() => wb.guard(p.pluginId, "view", () => p.view(viewProps), (() => {
+          var _el$15 = createElement("text");
+          insert(_el$15, () => `${p.title} failed to render; see Logs`);
+          effect((_$p) => setProp(_el$15, "fg", COLORS.red, _$p));
+          return _el$15;
         })())));
-        return _el$13;
+        return _el$14;
       })()
     }), null);
     insert(_el$4, createComponent2(Show, {
@@ -95979,12 +97726,25 @@ function App(props) {
         return footer();
       },
       get children() {
-        return createComponent2(EvalInput, {
+        return [(() => {
+          var _el$0 = createElement("text");
+          setProp(_el$0, "wrapMode", "none");
+          insert(_el$0, (() => {
+            var _c$4 = memo2(() => !!matches().length);
+            return () => _c$4() ? `[${choice() + 1}/${matches().length}] ${matches()[choice()]?.label ?? ""}   Tab cycle` : "\u2191\u2193 history";
+          })());
+          effect((_$p) => setProp(_el$0, "fg", COLORS.cyanBright, _$p));
+          return _el$0;
+        })(), createComponent2(EvalInput, {
           get value() {
             return evalText();
           },
-          onInput: setEvalText
-        });
+          onInput: (value2) => {
+            completing = false;
+            setChoice(0);
+            setEvalText(value2);
+          }
+        })];
       }
     }), null);
     insert(_el$2, createComponent2(Show, {
@@ -96018,7 +97778,7 @@ function App(props) {
       })
     }), null);
     effect((_p$) => {
-      var _v$3 = mainHeight(), _v$4 = TextAttributes6.BOLD, _v$5 = {
+      var _v$3 = mainHeight(), _v$4 = TextAttributes7.BOLD, _v$5 = {
         fg: COLORS.gray
       }, _v$6 = {
         fg: range()?.follow ? COLORS.green : COLORS.yellow
@@ -96047,58 +97807,58 @@ function Dialog(props) {
   const actions = () => props.dialog.actions ?? [];
   const height = () => lines().length + (actions().length ? 2 : 0) + 3;
   return (() => {
-    var _el$15 = createElement("box");
-    setProp(_el$15, "position", "absolute");
-    setProp(_el$15, "border", true);
-    setProp(_el$15, "flexDirection", "column");
-    setProp(_el$15, "paddingX", 1);
-    insert(_el$15, createComponent2(For, {
+    var _el$16 = createElement("box");
+    setProp(_el$16, "position", "absolute");
+    setProp(_el$16, "border", true);
+    setProp(_el$16, "flexDirection", "column");
+    setProp(_el$16, "paddingX", 1);
+    insert(_el$16, createComponent2(For, {
       get each() {
         return lines();
       },
       children: (line) => (() => {
-        var _el$21 = createElement("text");
-        setProp(_el$21, "wrapMode", "none");
-        insert(_el$21, () => truncate(line, width() - 4));
-        return _el$21;
+        var _el$22 = createElement("text");
+        setProp(_el$22, "wrapMode", "none");
+        insert(_el$22, () => truncate(line, width() - 4));
+        return _el$22;
       })()
     }), null);
-    insert(_el$15, createComponent2(Show, {
+    insert(_el$16, createComponent2(Show, {
       get when() {
         return actions().length;
       },
       get children() {
         return [(() => {
-          var _el$16 = createElement("text");
-          insertNode(_el$16, createTextNode(` `));
-          return _el$16;
+          var _el$17 = createElement("text");
+          insertNode(_el$17, createTextNode(` `));
+          return _el$17;
         })(), (() => {
-          var _el$18 = createElement("text"), _el$19 = createElement("span");
-          insertNode(_el$18, _el$19);
-          setProp(_el$18, "wrapMode", "none");
-          insert(_el$18, createComponent2(For, {
+          var _el$19 = createElement("text"), _el$20 = createElement("span");
+          insertNode(_el$19, _el$20);
+          setProp(_el$19, "wrapMode", "none");
+          insert(_el$19, createComponent2(For, {
             get each() {
               return actions();
             },
             children: (a) => [memo2(() => hintKey(a.key)), " ", memo2(() => a.label), "  "]
-          }), _el$19);
-          insertNode(_el$19, createTextNode(`esc close`));
-          effect((_$p) => setProp(_el$19, "style", {
+          }), _el$20);
+          insertNode(_el$20, createTextNode(`esc close`));
+          effect((_$p) => setProp(_el$20, "style", {
             fg: COLORS.gray
           }, _$p));
-          return _el$18;
+          return _el$19;
         })()];
       }
     }), null);
     effect((_p$) => {
       var _v$10 = Math.max(0, Math.floor((props.columns - width()) / 2)), _v$11 = Math.max(0, Math.floor((props.rows - height()) / 3)), _v$12 = width(), _v$13 = height(), _v$14 = COLORS.cyanBright, _v$15 = COLORS.cursorLine, _v$16 = props.dialog.title;
-      _v$10 !== _p$.e && (_p$.e = setProp(_el$15, "left", _v$10, _p$.e));
-      _v$11 !== _p$.t && (_p$.t = setProp(_el$15, "top", _v$11, _p$.t));
-      _v$12 !== _p$.a && (_p$.a = setProp(_el$15, "width", _v$12, _p$.a));
-      _v$13 !== _p$.o && (_p$.o = setProp(_el$15, "height", _v$13, _p$.o));
-      _v$14 !== _p$.i && (_p$.i = setProp(_el$15, "borderColor", _v$14, _p$.i));
-      _v$15 !== _p$.n && (_p$.n = setProp(_el$15, "backgroundColor", _v$15, _p$.n));
-      _v$16 !== _p$.s && (_p$.s = setProp(_el$15, "title", _v$16, _p$.s));
+      _v$10 !== _p$.e && (_p$.e = setProp(_el$16, "left", _v$10, _p$.e));
+      _v$11 !== _p$.t && (_p$.t = setProp(_el$16, "top", _v$11, _p$.t));
+      _v$12 !== _p$.a && (_p$.a = setProp(_el$16, "width", _v$12, _p$.a));
+      _v$13 !== _p$.o && (_p$.o = setProp(_el$16, "height", _v$13, _p$.o));
+      _v$14 !== _p$.i && (_p$.i = setProp(_el$16, "borderColor", _v$14, _p$.i));
+      _v$15 !== _p$.n && (_p$.n = setProp(_el$16, "backgroundColor", _v$15, _p$.n));
+      _v$16 !== _p$.s && (_p$.s = setProp(_el$16, "title", _v$16, _p$.s));
       return _p$;
     }, {
       e: undefined,
@@ -96109,7 +97869,7 @@ function Dialog(props) {
       n: undefined,
       s: undefined
     });
-    return _el$15;
+    return _el$16;
   })();
 }
 async function runTui(opts) {
@@ -96126,6 +97886,8 @@ async function runTui(opts) {
         pollMs: opts.pollMs,
         targetQuery: opts.targetQuery,
         sidebar: opts.sidebar,
+        panel: opts.panel,
+        inspect: opts.inspect,
         plugins: opts.plugins
       };
     }
@@ -96154,4 +97916,4 @@ async function run(argv) {
 var argv = typeof Bun !== "undefined" ? Bun.argv : process.argv;
 await run(argv.slice(2));
 
-//# debugId=64ED39F3ACD8ABCC64756E2164756E21
+//# debugId=7CDBCF1960789D2764756E2164756E21

@@ -12,6 +12,7 @@ export type AppNode = {
   copy?: string;
   /** Deleted with `x`. */
   remove?: () => Promise<void>;
+  update?: (value:string) => Promise<unknown>;
   /** Run with Enter on leaf rows (e.g. "force run"); returns a status message. */
   activate?: () => Promise<string>;
 };
@@ -51,7 +52,7 @@ export function keyValueNode(
   parentId: string,
   key: string,
   value: string,
-  opts: { extra?: string[]; remove?: () => Promise<void> } = {},
+  opts: { extra?: string[]; remove?: () => Promise<void>; update?: AppNode['update'] } = {},
 ): AppNode {
   const id = `${parentId}/${key}`;
   const lines = formatStorageValue(value);
@@ -62,6 +63,7 @@ export function keyValueNode(
     children: short ? undefined : valueLines(id, value, opts.extra),
     copy: value,
     remove: opts.remove,
+    update:opts.update,
   };
 }
 
@@ -105,14 +107,20 @@ export function useApplication(
       return next;
     });
 
-  const startLoad = (node: AppNode) => {
+  const seq = new Map<string, number>();
+
+  const startLoad = (node: AppNode, keepStale = false) => {
     if (!node.load) return;
     const gen = generation;
-    setLoad(node.id, { status: "loading" });
+    const n = (seq.get(node.id) ?? 0) + 1;
+    seq.set(node.id, n);
+    const current = () => gen === generation && seq.get(node.id) === n;
+    // When refreshing, keep showing the old rows until the new ones arrive.
+    if (!keepStale) setLoad(node.id, { status: "loading" });
     node
       .load()
-      .then((nodes) => gen === generation && setLoad(node.id, { status: "ok", nodes }))
-      .catch((err) => gen === generation && setLoad(node.id, { status: "error", error: String(err?.message ?? err) }));
+      .then((nodes) => current() && setLoad(node.id, { status: "ok", nodes }))
+      .catch((err) => current() && setLoad(node.id, { status: "error", error: String(err?.message ?? err) }));
   };
 
   const view = createMemo(() => {
@@ -144,7 +152,7 @@ export function useApplication(
     return { flat: out, byId, toLoad };
   });
 
-  createEffect(on(view, (v) => v.toLoad.forEach(startLoad)));
+  createEffect(on(view, (v) => v.toLoad.forEach((n) => startLoad(n))));
 
   const flatApp = () => view().flat;
 
@@ -185,9 +193,14 @@ export function useApplication(
       return line ? nodeOf(line.nodeId) : undefined;
     },
     invalidate: (id) => {
-      if (id) return setLoad(id, null);
-      generation++;
-      setLoaded(new Map());
+      const ids = id ? [id] : [...loaded().keys()];
+      const exp = expanded();
+      for (const nid of ids) {
+        const node = nodeOf(`${APP_LINE_PREFIX}${nid}`);
+        // Open sections refresh in place; anything else is simply refetched on next expand.
+        if (node?.load && exp.has(nid) && loaded().get(nid)?.status === "ok") startLoad(node, true);
+        else setLoad(nid, null);
+      }
     },
     resetApp: () => {
       generation++;

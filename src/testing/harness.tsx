@@ -149,6 +149,10 @@ export async function startTui(
     async notSee(text: string) {
       await waitUntil(`"${text}" to disappear`, () => !screen().includes(text));
     },
+    /** Assert the current selection without moving it. */
+    async selected(text: string) {
+      await waitUntil(`"${text}" to be selected`, () => highlighted().some((row) => row.includes(text)));
+    },
     /** Moves the highlight down (j) until it lands on a row containing `text`. */
     async highlight(text: string, maxSteps = 40) {
       for (let i = 0; i < maxSteps; i++) {
@@ -167,6 +171,15 @@ export async function startTui(
     },
     enter() {
       setup.mockInput.pressEnter();
+    },
+    /** Clicks the first on-screen occurrence of `text`. */
+    async click(text: string) {
+      await setup.renderOnce();
+      const lines = screen().split("\n");
+      const y = lines.findIndex((l) => l.includes(text));
+      if (y < 0) throw new Error(`"${text}" is not on screen:\n${screen()}`);
+      await setup.mockMouse.click(lines[y]!.indexOf(text), y);
+      await setup.renderOnce();
     },
     escape() {
       setup.mockInput.pressEscape();

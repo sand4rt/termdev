@@ -20,6 +20,7 @@ export type NetNodeInfo = {
 };
 
 export type LogNode = {
+  frame?: import('./editor.ts').Frame;
   id: string;
   kind: LogNodeKind;
   timestamp?: number;
@@ -45,6 +46,11 @@ export type FlatLogLine = {
   /** Language of the line text, for syntax highlighting. */
   lang?: "css";
 };
+
+export function selectedRoot(lines: FlatLogLine[], index:number, roots: LogNode[]) {
+  while (index>0 && lines[index]?.parentId) index--;
+  return roots.find(n=>n.id===lines[index]?.nodeId);
+}
 
 export function splitLines(s: string): string[] {
   return String(s).split("\n");
@@ -192,4 +198,3 @@ export function serializeNodeDeep(node: LogNode, indent = 0): string[] {
   for (const c of children) out.push(...serializeNodeDeep(c, indent + 1));
   return out;
 }
-

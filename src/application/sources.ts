@@ -160,6 +160,13 @@ export function createApplicationSources(
         invalidate();
       }
     });
+    // Scripts run after the navigation commits, so refresh again once the page has loaded.
+    onEv("Page.domContentEventFired", () => invalidate());
+    onEv("Page.loadEventFired", () => invalidate());
+    onEv("Network.responseReceivedExtraInfo", (p) => {
+      const headers = Object.keys(p.headers ?? {}).map((h) => h.toLowerCase());
+      if (headers.includes("set-cookie")) invalidate("storage/cookies");
+    });
     onEv("ServiceWorker.workerRegistrationUpdated", (p) => {
       for (const r of p.registrations ?? [])
         mapSet(setRegistrations, String(r.registrationId), r.isDeleted ? null : { scopeURL: r.scopeURL, deleted: false });
@@ -331,7 +338,10 @@ export function createApplicationSources(
         return ((res?.entries ?? []) as [string, string][])
           .sort(([a], [b]) => a.localeCompare(b))
           .map(([key, value]) =>
-            keyValueNode(id, key, value, { remove: () => send("DOMStorage.removeDOMStorageItem", { storageId, key }) }),
+            keyValueNode(id, key, value, {
+              remove: () => send("DOMStorage.removeDOMStorageItem", { storageId, key }),
+              update:value=>send('DOMStorage.setDOMStorageItem',{storageId,key,value}),
+            }),
           );
       },
     };

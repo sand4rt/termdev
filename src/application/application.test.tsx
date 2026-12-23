@@ -76,6 +76,22 @@ test("picks up local storage changes while open", async () => {
   await tui.see("cart = 3 items");
 }, 20_000);
 
+test("editing one preference updates the page and leaves the other keys alone", async () => {
+  await using site = serveSite({
+    "/": html("Edit preferences", `<script>localStorage.theme='dark';localStorage.locale='en'</script>`),
+  });
+  await using page = await openPage(site.url("/"));
+  await using tui = await startTui("Edit preferences");
+  await tui.see("[attached] Edit preferences");
+  tui.press("a");
+  await tui.see("theme = dark");
+  await tui.highlight("theme = dark");
+  await tui.eval("set high contrast");
+  await tui.see("theme = high contrast");
+  const preferences = await page.evaluate<string[]>("[localStorage.theme, localStorage.locale]");
+  expect(preferences).toEqual(["high contrast", "en"]);
+});
+
 test("deletes a session storage item", async () => {
   await using site = serveSite({
     "/": html("session-test", `<script>sessionStorage.setItem("draft", "hello")</script>`),
@@ -201,7 +217,38 @@ test("shows the frame tree", async () => {
   await tui.see(`url = ${site.url("/")}`);
   await tui.highlight("/widget");
   tui.press("z");
-  await tui.see(`url = ${site.url("/widget")}`);
+  await tui.highlight(`url = ${site.url("/widget")}`);
+}, 20_000);
+
+test("follows the page to a new site", async () => {
+  await using first = serveSite({ "/": html("nav-test") });
+  await using second = serveSite({
+    "/": html("nav-test", `<script>localStorage.setItem("after", "navigated"); document.cookie = "nav_c=1"</script>`),
+  });
+  await using page = await openPage(first.url("/"));
+  await using tui = await startTui("nav-test");
+  await tui.see("[attached] nav-test");
+
+  tui.press("a");
+  await tui.see("Local storage");
+  await page.goto(second.url("/"));
+  await tui.see("after = navigated");
+  await tui.see("nav_c = 1");
+}, 20_000);
+
+test("expands a section by clicking it", async () => {
+  await using site = serveSite({
+    "/": html("click-test", `<script>caches.open("click-cache").then(() => (window.ready = true))</script>`),
+  });
+  await using page = await openPage(site.url("/"));
+  await page.waitForFunction("window.ready");
+  await using tui = await startTui("click-test");
+  await tui.see("[attached] click-test");
+
+  tui.press("a");
+  await tui.see("Cache storage");
+  await tui.click("Cache storage");
+  await tui.see("click-cache");
 }, 20_000);
 
 test("reports when there is no manifest", async () => {

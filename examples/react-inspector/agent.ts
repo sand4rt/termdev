@@ -130,6 +130,11 @@ export function reactAgent(api: AgentApi) {
     return {
       name: nameOf(f),
       key: f.key,
+      source: f._debugSource?.fileName ? {
+        url: f._debugSource.fileName,
+        lineNumber: Math.max(0, (f._debugSource.lineNumber ?? 1) - 1),
+        columnNumber: Math.max(0, (f._debugSource.columnNumber ?? 1) - 1),
+      } : undefined,
       props: Object.keys(props)
         .filter((k) => k !== "children")
         .map((k) => [k, preview(props[k])]),

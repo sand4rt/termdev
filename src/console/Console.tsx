@@ -34,7 +34,7 @@ export function EvalInput(props: { value: string; onInput: (value: string) => vo
   return (
     <box flexDirection="row" height={1}>
       <text wrapMode="none" fg={COLORS.greenBright} attributes={TextAttributes.BOLD}>
-        {ICONS.zap} js›{" "}
+        {ICONS.zap} :{" "}
       </text>
       <input flexGrow={1} focused value={props.value} onInput={props.onInput} />
       <text wrapMode="none" attributes={TextAttributes.DIM}>

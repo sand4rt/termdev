@@ -2,7 +2,7 @@ import type { Client } from "chrome-remote-interface";
 import type { LogNode, RemoteObject } from "../tree.ts";
 
 export type ConsoleCallbacks = {
-  onLog: (label: string, args: RemoteObject[], timestamp?: number) => void;
+  onLog: (label: string, args: RemoteObject[], timestamp?: number, frame?: import("../editor.ts").Frame) => void;
   onTextLog: (text: string) => void;
 };
 
@@ -12,34 +12,25 @@ export function wireConsole(client: Client, cb: ConsoleCallbacks): void {
   Runtime?.consoleAPICalled?.((p: any) => {
     const type = String(p?.type ?? "log");
     const args = Array.isArray(p?.args) ? (p.args as RemoteObject[]) : [];
-    cb.onLog(`console.${type}`, args, p?.timestamp);
+    cb.onLog(`console.${type}`, args, p?.timestamp, p?.stackTrace?.callFrames?.[0]);
   });
 
   Runtime?.exceptionThrown?.((p: any) => {
     const details = p?.exceptionDetails;
     const text = details?.text ? String(details.text) : "exception";
-    const args = details?.exception
-      ? ([details.exception] as RemoteObject[])
-      : [];
-    cb.onLog(`exception ${text}`.trimEnd(), args, p?.timestamp);
+    const args = details?.exception ? ([details.exception] as RemoteObject[]) : [];
+    cb.onLog(`exception ${text}`.trimEnd(), args, p?.timestamp, details?.stackTrace?.callFrames?.[0] ?? details);
   });
 
   Console?.messageAdded?.((p: any) => {
     const msg = p?.message ?? p;
-    const source =
-      typeof msg?.source === "string" ? String(msg.source) : "";
+    const source = typeof msg?.source === "string" ? String(msg.source) : "";
     if (source === "console-api") return;
 
     const level = String(msg?.level ?? "log");
     const text = String(msg?.text ?? "");
-    const params = Array.isArray(msg?.parameters)
-      ? (msg.parameters as RemoteObject[])
-      : [];
-    cb.onLog(
-      `console.${level} ${text}`.trimEnd(),
-      params,
-      msg?.timestamp,
-    );
+    const params = Array.isArray(msg?.parameters) ? (msg.parameters as RemoteObject[]) : [];
+    cb.onLog(`console.${level} ${text}`.trimEnd(), params, msg?.timestamp);
   });
 
   Log?.entryAdded?.((p: any) => {
@@ -73,11 +64,7 @@ export async function getProperties(client: Client | null, objectId: string): Pr
       enumerable: Boolean(p.enumerable),
     }));
 
-  items.sort(
-    (a, b) =>
-      Number(b.enumerable) - Number(a.enumerable) ||
-      a.name.localeCompare(b.name),
-  );
+  items.sort((a, b) => Number(b.enumerable) - Number(a.enumerable) || a.name.localeCompare(b.name));
 
   const LIMIT = 80;
   const sliced = items.slice(0, LIMIT);

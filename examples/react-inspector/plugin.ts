@@ -8,19 +8,22 @@ type Snapshot = {
   /** React registered itself, but nothing is mounted yet. */
   injected: boolean;
 };
-type Inspected = { name: string; key: string | null; props: [string, string][] } | null;
+type Location = { url: string; lineNumber: number; columnNumber: number };
+type Inspected = { name: string; key: string | null; props: [string, string][]; source?: Location } | null;
 
 export default definePlugin({
   id: "react",
   apiVersion: 1,
   activate(host) {
     let target: TargetSession | null = null;
+    let location: Location | undefined;
 
     const panel = host.panels.tree({
       id: "components",
       title: "React",
       icon: "⚛",
       key: "t",
+      sourceLocation: () => location,
       emptyText: "Attach to a page to inspect its React components",
       hints: ["j/k select", "z expand", "y copy", "R reload page"],
       onKey: (_key, input) => {
@@ -33,15 +36,18 @@ export default definePlugin({
     });
 
     const inspect = async (agent: AgentChannel, t: TargetSession, id: string | null) => {
+      location = undefined;
       if (!id) return panel.setDetails(null);
       try {
         const info = await agent.request<Inspected>("inspect", { id });
         // Ignore replies for a selection, document or target the user has already left.
         if (t.signal.aborted || panel.selected() !== id) return;
         if (!info) return panel.setDetails(null);
+        location = info.source;
         panel.setDetails([
           `<${info.name}>${info.key != null ? ` key=${info.key}` : ""}`,
           "",
+          ...(info.source ? [`gd ${info.source.url}:${info.source.lineNumber + 1}`] : []),
           "props",
           ...(info.props.length ? info.props.map(([k, v]) => `  ${k}: ${v}`) : ["  (none)"]),
         ]);
@@ -66,6 +72,7 @@ export default definePlugin({
 
       // A navigation drops the old document's components before the new ones report in.
       t.onDocument(() => {
+        location = undefined;
         panel.clear();
         panel.setMessage("Looking for React…");
         host.status.set(null);
