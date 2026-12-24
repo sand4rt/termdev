@@ -4,6 +4,65 @@ import { desktop } from "./testing/neovim.ts";
 
 const script = (body: string) => () => new Response(body, { headers: { "content-type": "text/javascript" } });
 
+test("cc edits the selected element in Neovim and keeps its replacement selected", async () => {
+  await using site = serveSite({
+    "/": html("Edit HTML", '<main><button id="buy">Buy</button><span>Other</span></main>'),
+  });
+  await using machine = await desktop();
+  const editor = await machine.openNeovim("shop", { "index.html": "" });
+  await using page = await openPage(site.url("/"));
+  await using tui = await startTui("Edit HTML");
+  await tui.see("[attached] Edit HTML");
+  await tui.type(" e");
+  await tui.eval("inspect #buy");
+  await tui.selected('id="buy"');
+  await tui.type("cc");
+  expect(await editor.shows("draft.html:1")).toBe("draft.html:1");
+  editor.command("%s/button/strong/g");
+  editor.command("write");
+  await tui.selected('<strong id="buy"');
+  expect(await page.evaluate<string>(`document.querySelector('main').innerHTML`)).toBe(
+    '<strong id="buy">Buy</strong><span>Other</span>',
+  );
+}, 20_000);
+
+test("quitting an HTML draft discards changes and Enter still expands the element", async () => {
+  await using site = serveSite({ "/": html("Cancel HTML", '<div id="card">Original</div>') });
+  await using machine = await desktop();
+  const editor = await machine.openNeovim("shop", { "index.html": "" });
+  await using page = await openPage(site.url("/"));
+  await using tui = await startTui("Cancel HTML");
+  await tui.see("[attached] Cancel HTML");
+  await tui.type(" e");
+  await tui.highlight('id="card"');
+  await tui.type("cc");
+  expect(await editor.shows("draft.html:1")).toBe("draft.html:1");
+  editor.write("<div>Discard me</div>");
+  editor.command("quit!");
+  await tui.see("HTML edit cancelled");
+  tui.enter();
+  await tui.see('"Original"');
+  expect(await page.evaluate<string>(`document.querySelector('#card').textContent`)).toBe("Original");
+}, 20_000);
+
+test("saving a stale HTML draft preserves changes made by the page", async () => {
+  await using site = serveSite({ "/": html("Live HTML", '<div id="counter">1</div>') });
+  await using machine = await desktop();
+  const editor = await machine.openNeovim("shop", { "index.html": "" });
+  await using page = await openPage(site.url("/"));
+  await using tui = await startTui("Live HTML");
+  await tui.see("[attached] Live HTML");
+  await tui.type(" e");
+  await tui.highlight('id="counter"');
+  await tui.type("cc");
+  expect(await editor.shows("draft.html:1")).toBe("draft.html:1");
+  await page.evaluate(`document.querySelector('#counter').textContent = '2'`);
+  editor.write('<div id="counter">3</div>');
+  editor.command("write");
+  await tui.see("Element changed while editing");
+  expect(await page.evaluate<string>(`document.querySelector('#counter').textContent`)).toBe("2");
+}, 20_000);
+
 test("gd jumps to the failing line in the Neovim already open on that project", async () => {
   const source = "document.querySelector('button').onclick = () => {\n  console.error('card declined');\n};\n";
   await using site = serveSite({

@@ -4,7 +4,24 @@ import { ICONS, COLORS } from "./theme.ts";
 import { clamp, truncate, type FlatLogLine } from "./tree.ts";
 
 export type LineStyle = { color?: string; dim?: boolean };
-export type Segment = { text: string; color?: string };
+export type Segment = { text: string; color?: string; cursor?: boolean };
+
+/** Scroll just the current row when the cursor moves past the viewport. */
+function cursorSegments(segments: Segment[], column: number, width: number): Segment[] {
+  const result: Segment[] = [];
+  const start = Math.max(0, column - width + 2);
+  let offset = 0;
+  for (const segment of segments) {
+    const from = Math.max(0, start - offset);
+    const at = column - offset;
+    if (at >= from && at < segment.text.length) {
+      result.push({ ...segment, text: segment.text.slice(from, at) },
+        { text: segment.text[at]!, cursor: true }, { ...segment, text: segment.text.slice(at + 1) });
+    } else if (from < segment.text.length) result.push({ ...segment, text: segment.text.slice(from) });
+    offset += segment.text.length;
+  }
+  return result;
+}
 
 /** Fits segments into `width` columns like `truncate`, optionally padding to full width. */
 export function fitSegments(segments: Segment[], width: number, pad: boolean): Segment[] {
@@ -38,6 +55,7 @@ type RowsProps = {
   selectedId: string | null;
   focused: boolean;
   columns: number;
+  cursor?: { column: number; preview?: string };
   classify: (text: string, line: FlatLogLine) => LineStyle;
   /** Optional per-token coloring; overrides the classify color for the line text. */
   highlight?: (text: string, line: FlatLogLine) => Segment[];
@@ -58,6 +76,14 @@ export function Rows(props: RowsProps) {
           const rendered = `${" ".repeat(line.indent * 2)}${icon} ${line.text}`;
           const style = props.classify(line.text, line);
           const attributes = () => (style.dim ? TextAttributes.DIM : 0);
+          const segments = () => {
+            const cursor = isSelected() && props.cursor;
+            const prefix = `${" ".repeat(line.indent * 2)}${icon} `;
+            const text = (cursor && cursor.preview) || line.text;
+            const parts = [{ text: prefix }, ...props.highlight!(text, line)];
+            return fitSegments(cursor ? cursorSegments(parts, prefix.length + cursor.column, lineWidth()) : parts,
+              lineWidth(), isSelected());
+          };
           return (
             <text
               wrapMode="none"
@@ -69,14 +95,9 @@ export function Rows(props: RowsProps) {
               onMouseDown={() => props.onClickLine(line.nodeId)}
             >
               {props.highlight ? (
-                <For
-                  each={fitSegments(
-                    [{ text: `${" ".repeat(line.indent * 2)}${icon} ` }, ...props.highlight(line.text, line)],
-                    lineWidth(),
-                    isSelected(),
-                  )}
-                >
-                  {(seg) => (seg.color ? <span style={{ fg: seg.color }}>{seg.text}</span> : seg.text)}
+                <For each={segments()}>
+                  {(seg) => seg.cursor ? <span style={{ bg: COLORS.yellow, fg: "#000000" }}>{seg.text}</span>
+                    : seg.color ? <span style={{ fg: seg.color }}>{seg.text}</span> : seg.text}
                 </For>
               ) : isSelected() ? (
                 truncate(rendered, lineWidth()).padEnd(lineWidth())

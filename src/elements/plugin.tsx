@@ -10,6 +10,7 @@ import { StyleEditInput, createStyles, type SideTab } from "./StylesPane.tsx";
 import { boxModelLines, buildStylePane, getMatchedStyles, setStyleText, type BoxModel } from "./styles.ts";
 import { useDomTree, parseDomLineId } from "./dom.ts";
 import { nodeAtLocation } from "./inspect.ts";
+import { createHtmlCursor } from "./htmlCursor.ts";
 import { wireDom, getDocument, requestChildNodes, getOuterHTML, highlightNode, hideHighlight } from "./events.ts";
 
 export function createElementsPlugin(deps: {
@@ -24,6 +25,7 @@ export function createElementsPlugin(deps: {
       const dom = useDomTree(deps.page);
       let documentSignal: AbortSignal | undefined;
       const [client, setClient] = createSignal<Client | null>(null);
+      const html = createHtmlCursor(dom, client, deps.setStatus);
       const [hoveredLineId, setHoveredLineId] = createSignal<string | null>(null);
       const [size, setSize] = createSignal({ height: deps.page(), columns: 80 });
       const layout = createMemo(() => sidePaneLayout(size().height, size().columns));
@@ -102,6 +104,29 @@ export function createElementsPlugin(deps: {
         if (!c || !nodeId || !dom.isElement(nodeId)) throw Error("Select an element");
         return { c, nodeId };
       };
+      const editHtml = async () => {
+        const { c, nodeId } = selected();
+        const signal = documentSignal;
+        if (!signal) throw Error("No document");
+        const original = await getOuterHTML(c, nodeId);
+        if (signal.aborted) return;
+        const result = await edit(original, "html", signal);
+        if (signal.aborted) return;
+        if (result == null) return deps.setStatus("HTML edit cancelled");
+        if (result === original) return deps.setStatus("HTML unchanged");
+        if (await getOuterHTML(c, nodeId) !== original) throw Error("Element changed while editing");
+        if (signal.aborted) return;
+
+        // Changing the tag can replace the node. Follow its position unless the user moved on.
+        const selection = dom.selectedDomNodeId();
+        const index = dom.flatDom().findIndex((line) => parseDomLineId(line.nodeId) === nodeId);
+        await c.DOM.setOuterHTML({ nodeId, outerHTML: result });
+        if (signal.aborted) return;
+        if (parseDomLineId(selection) === nodeId && dom.selectedDomNodeId() === selection && !dom.hasDomNode(nodeId)) {
+          dom.setSelectedDomNodeId(dom.flatDom()[index]?.nodeId ?? null);
+        }
+        deps.setStatus("HTML updated");
+      };
       const panel = host.panels.register({
         id: "main",
         title: "Elements",
@@ -126,15 +151,7 @@ export function createElementsPlugin(deps: {
             },
           })),
         commands: {
-          edit: async () => {
-            const { c, nodeId } = selected();
-            const signal = documentSignal;
-            if (!signal) throw Error("No document");
-            const { outerHTML } = await c.DOM.getOuterHTML({ nodeId });
-            const result = await edit(outerHTML, "html", signal);
-            if (!signal.aborted && result != null && result !== outerHTML)
-              await c.DOM.setOuterHTML({ nodeId, outerHTML: result });
-          },
+          edit: editHtml,
           class: async (arg) => {
             const [action, ...names] = arg.trim().split(/\s+/);
             if (!["add", "remove", "toggle"].includes(action!) || !names.length)
@@ -234,9 +251,10 @@ export function createElementsPlugin(deps: {
         hints: () =>
           paneFocused()
             ? ["tab tree", "enter edit", "i insert", "t toggle", "x delete", "y copy rule"]
-            : ["j/k select", "z expand", "y copy html", "c reload", "tab styles"],
-        capturesInput: styles.editing,
-        footer: () => styles.editing() && <StyleEditInput styles={styles} />,
+            : ["hjkl move", "w/b/e word", "cw change word", "ciw/ciq/cit inside word/quotes/tag", "cc edit html", "z expand", "tab styles"],
+        capturesInput: () => html.editing() || styles.editing(),
+        footer: () => html.editing() ? <text fg={COLORS.cyanBright}>-- INSERT --  Esc apply · Ctrl-u cancel</text>
+          : styles.editing() && <StyleEditInput styles={styles} />,
         range: () => ({
           start: Math.min(dom.domScrollTop(), Math.max(0, dom.flatDom().length - 1)),
           end: Math.min(dom.flatDom().length, dom.domScrollTop() + treeRows()),
@@ -247,6 +265,7 @@ export function createElementsPlugin(deps: {
           createEffect(() => setSize({ height: props.height, columns: props.columns }));
           return (
             <ElementsPanel
+              cursor={html.cursor()}
               dom={dom}
               styles={styles}
               tab={tab()}
@@ -256,11 +275,13 @@ export function createElementsPlugin(deps: {
               columns={props.columns}
               onHoverLine={setHoveredLineId}
               onClickLine={(id) => {
+                html.reset();
                 props.requestFocus();
                 setPaneFocused(false);
                 dom.setSelectedDomNodeId(id);
               }}
               onClickStyleLine={(line) => {
+                html.reset();
                 props.requestFocus();
                 setPaneFocused(true);
                 styles.setCursor(line);
@@ -269,6 +290,21 @@ export function createElementsPlugin(deps: {
           );
         },
         onKey: (key, input) => {
+          if (html.editing()) return html.onKey(key, input);
+          if (input.startsWith("<C-w>")) {
+            const right = layout().dock === "right";
+            const direction = input.slice(-1);
+            if (direction === "w") setPaneFocused((f) => !f);
+            else if (direction === (right ? "l" : "j")) setPaneFocused(true);
+            else if (direction === (right ? "h" : "k") && paneFocused()) setPaneFocused(false);
+            else return false;
+            return true;
+          }
+          if (!paneFocused() && html.onKey(key, input)) return true;
+          if (!paneFocused() && input === "cc") {
+            void editHtml().catch((err) => deps.setStatus(String(err)));
+            return true;
+          }
           if (!styles.editing() && (key.name === "tab" || input === "\t")) {
             setPaneFocused((f) => !f);
             return true;
@@ -335,6 +371,7 @@ export function createElementsPlugin(deps: {
           .then(() => target.send("CSS.enable"))
           .catch(() => {});
         target.onDocument((doc) => {
+          html.reset();
           documentSignal = doc.signal;
         });
         dom.resetDom();
@@ -345,6 +382,7 @@ export function createElementsPlugin(deps: {
           () => {
             void hideHighlight(target.client).catch(() => {});
             setClient(null);
+            html.reset();
             setHoveredLineId(null);
             dom.resetDom();
           },

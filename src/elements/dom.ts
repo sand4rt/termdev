@@ -76,6 +76,7 @@ export type UseDomTreeResult = {
   setDomScrollTop: Setter<number>;
   selectedDomIndex: Accessor<number>;
   hasDomNode: (nodeId: number) => boolean;
+  node: (nodeId: number) => DomNodeRecord | undefined;
   isElement: (nodeId: number) => boolean;
   /** Expands every ancestor of the node and selects it. */
   revealDomNode: (nodeId: number) => boolean;
@@ -428,6 +429,7 @@ export function useDomTree(visibleLines: Accessor<number>): UseDomTreeResult {
     setDomScrollTop,
     selectedDomIndex,
     hasDomNode: (id) => nodes.has(id),
+    node: (id) => nodes.get(id),
     isElement: (id) => nodes.get(id)?.nodeType === ELEMENT_NODE,
     rootId,
     revealDomNode: (id) => {

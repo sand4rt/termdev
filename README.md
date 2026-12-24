@@ -271,9 +271,14 @@ Close without saving to cancel. `:curl` includes the request body and selected c
 ### Vim
 
 - `/text` Enter: jump to the next row containing text; `n` / `N`: next / previous match
-- `h` / `l`: collapse / expand the selected row
+- `h` / `l`: collapse / expand the selected row outside Elements
+- In the Elements tree, `h` / `l` move by character, `j` / `k` by row, `w` / `b` by word and `e` to the end of a word. Counts work (`3w`, `2j`). `0` / `$` jump to the start / end of the row.
+- `cw` changes from the cursor to the end of a word in a tag, attribute name, value or text node. Type the replacement directly in the tree, then `Esc` or `Enter` to apply, `Ctrl-u` to cancel. For example, on `<div class="old card">`, type `04wcwnew` then `Esc` to replace `old` with `new`.
+- `ciw` replaces the entire word even from the middle. `ciq` (also `ci"` or `ci'`) replaces the quoted attribute value, keeping the quotes. `cit` replaces all HTML inside the selected tag, including nested elements. On a text row, `cit` targets its enclosing element.
+- `Ctrl-w h/j/k/l` moves focus between adjacent panes. `Ctrl-w w` or `Tab` switches between the DOM and Styles.
 - `V`: visual selection; move with `j`/`k`/counts, `y` copies the rows, `Esc` cancels
-- `yy`: copy, `dd`: delete (storage items, CSS declarations), `cc`: change (CSS declarations)
+- `yy`: copy, `dd`: delete (storage items, CSS declarations), `cc`: change (HTML elements, CSS declarations)
+- In Elements, `cc` (or `:edit`) opens the selected element's full outer HTML in the [Neovim bridge](#neovim-bridge). Use Vim motions and edits, then `:w` to update the live page or `:q!` to discard. If the page changed the element meanwhile, reopen it to edit the latest HTML. `Enter` still expands or collapses the tree.
 - `.`: repeat the last change (`Ctrl-a`/`Ctrl-x`, `t`, `x`, `dd`)
 
 ### Logs / Network filter

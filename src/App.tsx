@@ -562,10 +562,35 @@ export function App(props: AppProps) {
       return;
     }
     message.set(null);
+    if (key.ctrl && input === "w" && pending !== "<C-w>") {
+      pending = "<C-w>";
+      report(pending);
+      return;
+    }
     if (pending) {
       const sequence = pending + input;
       pending = "";
       if (key.name === "escape") return;
+      if (sequence.startsWith("<C-w>")) {
+        if (focus() === "sidebar") {
+          if (input === "l" || input === "w") setFocus("main");
+        } else if (!panelKey(key, sequence) && sidebarVisible() && (input === "h" || input === "w")) {
+          setFocus("sidebar");
+        }
+        return;
+      }
+      if (sequence === "ci") {
+        pending = sequence;
+        report(pending);
+        return;
+      }
+      if (sequence.startsWith("ci")) {
+        panelKey(key, sequence);
+        return;
+      }
+      if (sequence === "cw" || /^\d+[hlwbe]$/.test(sequence)) {
+        if (panelKey(key, sequence)) return;
+      }
       if (/^m[a-z]$/.test(sequence)) {
         const here = position();
         if (here) marks.set(input, here);
@@ -578,7 +603,7 @@ export function App(props: AppProps) {
         return;
       }
       if (sequence === "cc") {
-        panelKey({ ...key, name: "return" } as KeyEvent, "");
+        if (!panelKey(key, sequence)) panelKey({ ...key, name: "return" } as KeyEvent, "");
         return;
       }
       if (sequence === "gd") {

@@ -122,12 +122,13 @@ export async function startTui(
 
   /** Rows the user sees highlighted (cursorline background). */
   const cursorLine = RGBA.fromHex(COLORS.cursorLine);
+  const cursor = RGBA.fromHex(COLORS.yellow);
   const highlighted = () =>
     setup
       .captureSpans()
       .lines.map((l) =>
         l.spans
-          .filter((s) => s.bg.equals(cursorLine))
+          .filter((s) => s.bg.equals(cursorLine) || s.bg.equals(cursor))
           .map((s) => s.text)
           .join("")
           .trimEnd(),

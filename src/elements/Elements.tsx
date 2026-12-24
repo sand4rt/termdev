@@ -1,7 +1,7 @@
 import type { KeyEvent } from "@opentui/core";
 import { clamp } from "../tree.ts";
 import { COLORS } from "../theme.ts";
-import { Rows, movementTarget, treeToggles } from "../Rows.tsx";
+import { Rows, movementTarget } from "../Rows.tsx";
 import { SidePaneView, type SideTab, type Styles } from "./StylesPane.tsx";
 import { classifyDomLine, highlightElementsLine, parseDomLineId, type DomApi, type UseDomTreeResult } from "./dom.ts";
 
@@ -29,6 +29,7 @@ export function sidePaneLayout(height: number, columns: number): SidePaneLayout 
 
 type ElementsPanelProps = {
   dom: UseDomTreeResult;
+  cursor: { column: number; preview?: string };
   styles: Styles;
   tab: SideTab;
   /** Which half has keyboard focus while the panel is focused. */
@@ -54,6 +55,7 @@ export function ElementsPanel(props: ElementsPanelProps) {
     <box flexDirection={right() ? "row" : "column"} flexGrow={1}>
       <box flexDirection="column" width={layout().treeColumns} height={layout().treeRows}>
         <Rows
+          cursor={props.cursor}
           lines={dom.flatDom()}
           scrollTop={dom.domScrollTop()}
           visible={layout().treeRows}
@@ -110,11 +112,6 @@ export function handleElementsKey(key: KeyEvent, input: string, ctx: ElementsKey
       dom.setSelectedDomNodeId(flat[clamp(target, 0, flat.length - 1)]?.nodeId ?? null);
     }
     return true;
-  }
-
-  if (input === "h" || input === "l") {
-    if (!treeToggles(input, flat[dom.selectedDomIndex()])) return true;
-    input = "z";
   }
 
   if (input === "z" || key.name === "return") {
