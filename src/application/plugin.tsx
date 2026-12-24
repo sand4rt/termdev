@@ -34,9 +34,15 @@ export function createApplicationPlugin(deps: { page: Accessor<number>; setStatu
         commands: {
           set: async (value) => {
             const node = app.selectedNode();
-            if (!node?.update) throw Error("Select a local or session storage entry");
+            if (!node?.update) throw Error("Select a storage entry, cookie or IndexedDB record");
             await node.update(value);
           },
+          add: async (value) => {
+            const node = app.selectedNode();
+            if (!node?.add) throw Error("Select an IndexedDB object store");
+            await node.add(value);
+          },
+          reveal: () => deps.setStatus(sources.toggleCookieValues() ? "Cookie values shown" : "Cookie values masked"),
         },
         items: () =>
           app.flatApp().map((line) => ({ label: line.text, select: () => app.setSelectedAppNodeId(line.nodeId) })),

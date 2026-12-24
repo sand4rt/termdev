@@ -375,6 +375,33 @@ export function createApplicationSources(
     },
   };
 
+  /** Writes a record with the page's own IndexedDB API, so keyPaths and indexes apply as usual. */
+  const idbPut = async (databaseName: string, storeName: string, text: string, key?: unknown) => {
+    let value: unknown = text;
+    try {
+      value = JSON.parse(text);
+    } catch {
+      /* Stored as a string. */
+    }
+    const res = await send("Runtime.evaluate", {
+      expression: `new Promise((ok, fail) => {
+        const open = indexedDB.open(${JSON.stringify(databaseName)});
+        open.onerror = () => fail(open.error);
+        open.onsuccess = () => {
+          const tx = open.result.transaction(${JSON.stringify(storeName)}, "readwrite");
+          const store = tx.objectStore(${JSON.stringify(storeName)});
+          const value = ${JSON.stringify(value)}, key = ${JSON.stringify(key ?? null)};
+          store.keyPath == null && key != null ? store.put(value, key) : store.put(value);
+          tx.oncomplete = () => (open.result.close(), ok(true));
+          tx.onerror = () => (open.result.close(), fail(tx.error));
+        };
+      })`,
+      awaitPromise: true,
+    });
+    if (res?.exceptionDetails) throw new Error(res.exceptionDetails.exception?.description ?? "IndexedDB write failed");
+    invalidate(`storage/idb/${databaseName}/${storeName}`);
+  };
+
   const indexedDb: AppNode = {
     id: "storage/idb",
     label: "IndexedDB",
@@ -400,6 +427,7 @@ export function createApplicationSources(
                 label: `${store.name}  (keyPath: ${json(store.keyPath?.string ?? store.keyPath?.array ?? "")}${store.autoIncrement ? ", autoIncrement" : ""})`,
                 copy: store.name,
                 remove: () => send("IndexedDB.clearObjectStore", { securityOrigin, databaseName, objectStoreName: store.name }),
+                add: (value) => idbPut(databaseName, store.name, value),
                 load: async () => {
                   const res = await send("IndexedDB.requestData", {
                     securityOrigin, databaseName, objectStoreName: store.name, skipCount: 0, pageSize: PAGE_SIZE,
@@ -409,6 +437,7 @@ export function createApplicationSources(
                     const value = formatRemoteObject(e.value);
                     return {
                       ...keyValueNode(sid, `${n}:${key}`, value, {
+                        update: (text) => idbPut(databaseName, store.name, text, e.primaryKey?.value),
                         remove: async () => {
                           const k = idbKey(e.primaryKey);
                           if (!k) throw new Error("unsupported key type");
@@ -433,6 +462,14 @@ export function createApplicationSources(
     },
   };
 
+  const MASK = "••••••";
+  let revealCookies = false;
+  const toggleCookieValues = () => {
+    revealCookies = !revealCookies;
+    invalidate("storage/cookies");
+    return revealCookies;
+  };
+
   const cookies: AppNode = {
     id: "storage/cookies",
     label: "Cookies",
@@ -454,11 +491,21 @@ export function createApplicationSources(
             c.partitionKey && `partitioned`,
           ].filter(Boolean).join("; ");
           const value = String(c.value ?? "");
-          const node = keyValueNode(id, `${c.name}@${c.domain}${c.path}`, value, {
+          // Values are secrets more often than not; `:reveal` shows them, `y` always copies the real one.
+          const shown = revealCookies ? value : MASK;
+          const node = keyValueNode(id, `${c.name}@${c.domain}${c.path}`, shown, {
             extra: [`(${meta})`],
             remove: () => send("Network.deleteCookies", { name: c.name, domain: c.domain, path: c.path }),
+            update: async (next) => {
+              const { name, domain, path, secure, httpOnly, sameSite, expires, session } = c;
+              await send("Network.setCookie", {
+                name, value: next, domain, path, secure, httpOnly, sameSite,
+                ...(session || expires < 0 ? {} : { expires }),
+              });
+              invalidate(id);
+            },
           });
-          return { ...node, label: `${c.name} = ${preview(value)}` };
+          return { ...node, copy: value, label: `${c.name} = ${preview(shown)}` };
         });
     },
   };
@@ -810,5 +857,5 @@ export function createApplicationSources(
     frames,
   ];
 
-  return { wire, reset, roots };
+  return { wire, reset, roots, toggleCookieValues };
 }

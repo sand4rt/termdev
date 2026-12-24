@@ -122,13 +122,13 @@ test("inspects and deletes a cookie", async () => {
 
   tui.press(" ");
   tui.press("a");
-  await tui.see("e2e_sid = abc123");
-  await tui.highlight("e2e_sid = abc123");
+  await tui.see("e2e_sid = ••••••");
+  await tui.highlight("e2e_sid = ••••••");
   tui.press("z");
   await tui.see("domain=localhost; path=/; session");
 
   tui.press("x");
-  await tui.notSee("e2e_sid = abc123");
+  await tui.notSee("e2e_sid = ••••••");
   expect(await page.evaluate<string>("document.cookie")).not.toContain("e2e_sid");
 }, 20_000);
 
@@ -244,7 +244,7 @@ test("follows the page to a new site", async () => {
   await tui.see("Local storage");
   await page.goto(second.url("/"));
   await tui.see("after = navigated");
-  await tui.see("nav_c = 1");
+  await tui.see("nav_c = ••••••");
 }, 20_000);
 
 test("expands a section by clicking it", async () => {

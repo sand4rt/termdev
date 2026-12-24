@@ -96397,6 +96397,30 @@ function createApplicationSources(getClient, invalidate) {
       });
     }
   };
+  const idbPut = async (databaseName, storeName, text, key) => {
+    let value2 = text;
+    try {
+      value2 = JSON.parse(text);
+    } catch {}
+    const res = await send("Runtime.evaluate", {
+      expression: `new Promise((ok, fail) => {
+        const open = indexedDB.open(${JSON.stringify(databaseName)});
+        open.onerror = () => fail(open.error);
+        open.onsuccess = () => {
+          const tx = open.result.transaction(${JSON.stringify(storeName)}, "readwrite");
+          const store = tx.objectStore(${JSON.stringify(storeName)});
+          const value = ${JSON.stringify(value2)}, key = ${JSON.stringify(key ?? null)};
+          store.keyPath == null && key != null ? store.put(value, key) : store.put(value);
+          tx.oncomplete = () => (open.result.close(), ok(true));
+          tx.onerror = () => (open.result.close(), fail(tx.error));
+        };
+      })`,
+      awaitPromise: true
+    });
+    if (res?.exceptionDetails)
+      throw new Error(res.exceptionDetails.exception?.description ?? "IndexedDB write failed");
+    invalidate(`storage/idb/${databaseName}/${storeName}`);
+  };
   const indexedDb = {
     id: "storage/idb",
     label: "IndexedDB",
@@ -96422,6 +96446,7 @@ function createApplicationSources(getClient, invalidate) {
                 label: `${store.name}  (keyPath: ${json(store.keyPath?.string ?? store.keyPath?.array ?? "")}${store.autoIncrement ? ", autoIncrement" : ""})`,
                 copy: store.name,
                 remove: () => send("IndexedDB.clearObjectStore", { securityOrigin, databaseName, objectStoreName: store.name }),
+                add: (value2) => idbPut(databaseName, store.name, value2),
                 load: async () => {
                   const res = await send("IndexedDB.requestData", {
                     securityOrigin,
@@ -96435,6 +96460,7 @@ function createApplicationSources(getClient, invalidate) {
                     const value2 = formatRemoteObject(e.value);
                     return {
                       ...keyValueNode(sid, `${n}:${key}`, value2, {
+                        update: (text) => idbPut(databaseName, store.name, text, e.primaryKey?.value),
                         remove: async () => {
                           const k = idbKey(e.primaryKey);
                           if (!k)
@@ -96462,6 +96488,13 @@ function createApplicationSources(getClient, invalidate) {
       });
     }
   };
+  const MASK = "\u2022\u2022\u2022\u2022\u2022\u2022";
+  let revealCookies = false;
+  const toggleCookieValues = () => {
+    revealCookies = !revealCookies;
+    invalidate("storage/cookies");
+    return revealCookies;
+  };
   const cookies = {
     id: "storage/cookies",
     label: "Cookies",
@@ -96481,11 +96514,26 @@ function createApplicationSources(getClient, invalidate) {
           c.partitionKey && `partitioned`
         ].filter(Boolean).join("; ");
         const value2 = String(c.value ?? "");
-        const node = keyValueNode(id, `${c.name}@${c.domain}${c.path}`, value2, {
+        const shown = revealCookies ? value2 : MASK;
+        const node = keyValueNode(id, `${c.name}@${c.domain}${c.path}`, shown, {
           extra: [`(${meta})`],
-          remove: () => send("Network.deleteCookies", { name: c.name, domain: c.domain, path: c.path })
+          remove: () => send("Network.deleteCookies", { name: c.name, domain: c.domain, path: c.path }),
+          update: async (next) => {
+            const { name, domain, path, secure, httpOnly, sameSite, expires, session } = c;
+            await send("Network.setCookie", {
+              name,
+              value: next,
+              domain,
+              path,
+              secure,
+              httpOnly,
+              sameSite,
+              ...session || expires < 0 ? {} : { expires }
+            });
+            invalidate(id);
+          }
         });
-        return { ...node, label: `${c.name} = ${preview(value2)}` };
+        return { ...node, copy: value2, label: `${c.name} = ${preview(shown)}` };
       });
     }
   };
@@ -96809,7 +96857,7 @@ function createApplicationSources(getClient, invalidate) {
     },
     frames
   ];
-  return { wire, reset, roots };
+  return { wire, reset, roots, toggleCookieValues };
 }
 
 // src/application/Application.tsx
@@ -96954,9 +97002,16 @@ function createApplicationPlugin(deps) {
           set: async (value2) => {
             const node = app.selectedNode();
             if (!node?.update)
-              throw Error("Select a local or session storage entry");
+              throw Error("Select a storage entry, cookie or IndexedDB record");
             await node.update(value2);
-          }
+          },
+          add: async (value2) => {
+            const node = app.selectedNode();
+            if (!node?.add)
+              throw Error("Select an IndexedDB object store");
+            await node.add(value2);
+          },
+          reveal: () => deps.setStatus(sources.toggleCookieValues() ? "Cookie values shown" : "Cookie values masked")
         },
         items: () => app.flatApp().map((line) => ({
           label: line.text,
@@ -98723,4 +98778,4 @@ async function run(argv) {
 var argv = typeof Bun !== "undefined" ? Bun.argv : process.argv;
 await run(argv.slice(2));
 
-//# debugId=1146BA9BC4C6771B64756E2164756E21
+//# debugId=DA8A3C8A765E19D964756E2164756E21

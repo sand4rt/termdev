@@ -12,7 +12,10 @@ export type AppNode = {
   copy?: string;
   /** Deleted with `x`. */
   remove?: () => Promise<void>;
-  update?: (value:string) => Promise<unknown>;
+  /** Replaced with `:set`. */
+  update?: (value: string) => Promise<unknown>;
+  /** Stores a new child with `:add`. */
+  add?: (value: string) => Promise<unknown>;
   /** Run with Enter on leaf rows (e.g. "force run"); returns a status message. */
   activate?: () => Promise<string>;
 };
