@@ -303,6 +303,10 @@ Close without saving to cancel. `:curl` includes the request body and selected c
 - `:`: open input
 - `Enter`: run
 - `Esc`: cancel
+- `Tab`: complete a page property (`document.ti` → `document.title`)
+- `↑` / `↓`: history, kept across restarts in `$XDG_STATE_HOME/webdevtools/history.jsonl`
+- An unfinished block (`for (…) {`) keeps the line open; Enter adds lines until the brackets close
+- `$req`, `$res` and `$json` are the request, response and parsed JSON body selected in Network
 
 ### Quit
 

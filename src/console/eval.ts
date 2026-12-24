@@ -1,4 +1,7 @@
 import type { Client } from "chrome-remote-interface";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 import type { RemoteObject } from "../tree.ts";
 
 export type EvalResult = {
@@ -55,4 +58,45 @@ export async function runEval(
   logs.appendEntryLog(`eval =>`, [result.result], Date.now());
   const { description, value, type } = result.result as { description?: string; value?: unknown; type?: string };
   return description ?? (value !== undefined ? JSON.stringify(value) : String(type));
+}
+
+/** Whether brackets are still open, ignoring strings and comments, so Enter should continue the block. */
+export function unbalanced(code: string): boolean {
+  let depth = 0;
+  const stripped = code.replace(/\/\/.*$|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/gm, "");
+  for (const char of stripped) {
+    if ("([{".includes(char)) depth++;
+    else if (")]}".includes(char)) depth--;
+  }
+  return depth > 0;
+}
+
+/** Own and inherited property names of a page value, without running code with side effects. */
+export async function propertyNames(client: Client | null, expression: string): Promise<string[]> {
+  const result = await (client as any)?.Runtime?.evaluate({
+    expression: `(() => { const names = new Set(); for (let o = (${expression}); o != null; o = Object.getPrototypeOf(o)) for (const n of Object.getOwnPropertyNames(o)) names.add(n); return [...names]; })()`,
+    returnByValue: true,
+    throwOnSideEffect: true,
+  }).catch(() => null);
+  return Array.isArray(result?.result?.value) ? result.result.value : [];
+}
+
+const historyFile = () =>
+  join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "webdevtools", "history.jsonl");
+
+export function loadHistory(): string[] {
+  try {
+    return readFileSync(historyFile(), "utf8").split("\n").filter(Boolean).map((line) => String(JSON.parse(line)));
+  } catch {
+    return [];
+  }
+}
+
+export function saveHistory(history: string[]) {
+  try {
+    mkdirSync(dirname(historyFile()), { recursive: true });
+    writeFileSync(historyFile(), history.map((h) => JSON.stringify(h)).join("\n") + "\n");
+  } catch {
+    /* History is a convenience. */
+  }
 }

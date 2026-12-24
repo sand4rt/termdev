@@ -48,6 +48,22 @@ export function createNetworkPlugin(deps: {
         key: "n",
         itemIndex: net.selectedNetIndex,
         sourceLocation: () => selected().frame,
+        evalContext: async () => {
+          const r = selected();
+          const response = await body(r);
+          const text = response && !response.base64Encoded ? response.body : undefined;
+          let json: unknown;
+          try {
+            json = text != null ? JSON.parse(text) : undefined;
+          } catch {
+            /* Not JSON. */
+          }
+          return {
+            $req: { url: r.url, method: r.method, headers: r.requestHeaders ?? {}, body: r.postData },
+            $res: { status: r.status, statusText: r.statusText, headers: r.responseHeaders ?? {}, body: text },
+            $json: json,
+          };
+        },
         items: () =>
           net.flatNet().map((line) => ({
             label: line.text,

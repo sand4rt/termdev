@@ -33,7 +33,7 @@ import { useBrowserTabs } from "./browser-tabs/useBrowserTabs.ts";
 
 import { EvalInput } from "./console/Console.tsx";
 import { useLogTree } from "./console/logs.ts";
-import { runEval } from "./console/eval.ts";
+import { loadHistory, propertyNames, runEval, saveHistory, unbalanced } from "./console/eval.ts";
 
 import { createConsolePlugin } from "./console/plugin.tsx";
 import { createNetworkPlugin } from "./network/plugin.tsx";
@@ -298,8 +298,12 @@ export function App(props: AppProps) {
   const breaks = breakCommands(wb.createHost("debugger"), logs, report, () =>
     wb.panels().find((p) => p.domNode)?.domNode?.(),
   );
-  onCleanup(listenForCode((code) => runEval(getClient(), code, logs)));
-  const history: string[] = [];
+  onCleanup(listenForCode((code) => evalInPage(code)));
+  const history: string[] = loadHistory();
+  /** Lines of an unfinished block typed so far. */
+  let continued: string[] = [];
+  const [continuedLines, setContinuedLines] = createSignal(0);
+  const [completions, setCompletions] = createSignal("");
   let historyIndex = 0;
   let draft = "";
   let completing = false;
@@ -332,7 +336,7 @@ export function App(props: AppProps) {
     help: () => setHelpOpen(true),
     detach: () => handleDetach(),
     clear: logs.clearLogs,
-    eval: (expr) => runEval(getClient(), expr, logs),
+    eval: (expr) => evalInPage(expr),
     ...activePanel()?.commands,
   });
   const matches = createMemo(() => {
@@ -364,6 +368,26 @@ export function App(props: AppProps) {
       .sort((a, b) => Number(b.startsWith(q)) - Number(a.startsWith(q)))
       .map((label) => ({ label, select: () => setEvalText(label + " ") }));
   });
+  function remember(expr: string) {
+    if (!expr.trim() || history.at(-1) === expr) return;
+    history.push(expr);
+    if (history.length > 200) history.shift();
+    saveHistory(history);
+  }
+  /** Tab on JavaScript: completes the property being typed, from the attached page. */
+  async function completeExpression() {
+    const text = evalText();
+    const match = /(?:^|[^\w$.])((?:[\w$]+\.)*)([\w$]*)$/.exec(text);
+    if (!match) return;
+    const [, path = "", prefix = ""] = match;
+    const names = await propertyNames(getClient(), path.slice(0, -1) || "globalThis");
+    const found = names.filter((n) => n.startsWith(prefix)).sort();
+    if (!found.length || evalText() !== text) return;
+    let common = found[0]!;
+    for (const name of found) while (!name.startsWith(common)) common = common.slice(0, -1);
+    setEvalText(text + common.slice(prefix.length));
+    setCompletions(found.length > 1 ? found.slice(0, 12).join("  ") + (found.length > 12 ? "  …" : "") : "");
+  }
   function prompt(initial = "") {
     completing = false;
     historyIndex = history.length;
@@ -371,12 +395,24 @@ export function App(props: AppProps) {
     setEvalText(initial);
     setEvalOpen(true);
   }
+  /** Runs JavaScript in the page, with `$req`, `$res` and `$json` from the selected request when used. */
+  async function evalInPage(expr: string) {
+    const names = [...new Set(expr.match(/\$[a-z]+\b/g) ?? [])];
+    if (names.length) {
+      const values: Record<string, unknown> = {};
+      for (const p of wb.panels()) Object.assign(values, await p.evalContext?.().catch(() => ({})));
+      const used = Object.fromEntries(Object.entries(values).filter(([k]) => names.includes(k)));
+      if (Object.keys(used).length)
+        await getClient()?.Runtime.evaluate({ expression: `Object.assign(globalThis, ${JSON.stringify(used)})` });
+    }
+    return runEval(getClient(), expr, logs);
+  }
   async function execute(line: string) {
     const [name, ...rest] = line.trim().split(" ");
     const actions = commands();
     try {
       if (name && Object.hasOwn(actions, name)) await actions[name]!(rest.join(" "));
-      else await runEval(getClient(), line, logs);
+      else await evalInPage(line);
     } catch (err) {
       report(String(err));
     }
@@ -448,6 +484,10 @@ export function App(props: AppProps) {
       if (key.name === "tab") {
         key.preventDefault();
         const list = matches();
+        if (!list.length && !evalText().startsWith("/")) {
+          void completeExpression();
+          return;
+        }
         if (list.length && (completing || key.shift || evalText().startsWith("find ")))
           setChoice((i) => (i + (key.shift ? -1 : 1) + list.length) % list.length);
         completing = true;
@@ -463,6 +503,8 @@ export function App(props: AppProps) {
         return;
       }
       if (key.name === "escape") {
+        continued = [];
+        setContinuedLines(0);
         setEvalOpen(false);
         setEvalText("");
       } else if (key.name === "return") {
@@ -481,10 +523,23 @@ export function App(props: AppProps) {
           setChoice(0);
           return;
         }
-        if (expr.trim() && history.at(-1) !== expr) {
-          history.push(expr);
-          if (history.length > 200) history.shift();
+        if (!expr.startsWith("/") && (continued.length || unbalanced(expr))) {
+          const lines = [...continued, expr];
+          if (unbalanced(lines.join("\n"))) {
+            continued = lines;
+            setEvalText("");
+            setContinuedLines(lines.length);
+            return;
+          }
+          continued = [];
+          setContinuedLines(0);
+          setEvalText("");
+          setEvalOpen(false);
+          remember(lines.join("\n"));
+          void execute(lines.join("\n"));
+          return;
         }
+        remember(expr);
         setEvalText("");
         setEvalOpen(false);
         if (expr.startsWith("/")) {
@@ -852,14 +907,18 @@ export function App(props: AppProps) {
           </Show>
           <Show when={evalOpen()} fallback={footer()}>
             <text wrapMode="none" fg={COLORS.cyanBright}>
-              {matches().length
-                ? `[${choice() + 1}/${matches().length}] ${matches()[choice()]?.label ?? ""}   Tab cycle`
-                : "↑↓ history"}
+              {continuedLines()
+                ? `… ${continuedLines()} more line${continuedLines() > 1 ? "s" : ""} above; close the block to run, Esc cancels`
+                : completions() ||
+                  (matches().length
+                    ? `[${choice() + 1}/${matches().length}] ${matches()[choice()]?.label ?? ""}   Tab cycle`
+                    : "↑↓ history")}
             </text>
             <EvalInput
               value={evalText()}
               onInput={(value) => {
                 completing = false;
+                setCompletions("");
                 setChoice(0);
                 setEvalText(value);
               }}

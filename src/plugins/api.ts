@@ -54,6 +54,8 @@ export type PanelOptions = {
   commands?: Record<string, (argument: string) => unknown>;
   /** DOM node id (in this session) of the selected element, for DOM breakpoints. */
   domNode?: () => number | undefined;
+  /** Globals (like `$req`) to define in the page before running a console expression that uses them. */
+  evalContext?: () => Promise<Record<string, unknown>>;
   /** Searchable items. Selecting an item should reveal it in this panel. */
   items?: () => { label: string; select: () => void }[];
   itemIndex?: Accessor<number>;

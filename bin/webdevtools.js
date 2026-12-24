@@ -92746,6 +92746,9 @@ function useLogTree(visibleLogLines) {
 }
 
 // src/console/eval.ts
+import { mkdirSync, readFileSync as readFileSync2, writeFileSync } from "fs";
+import { homedir as homedir2 } from "os";
+import { dirname as dirname3, join as join3 } from "path";
 async function evaluate(client, expression) {
   const Runtime = client?.Runtime;
   if (!Runtime?.evaluate)
@@ -92784,6 +92787,42 @@ async function runEval(client, expression, logs) {
   logs.appendEntryLog(`eval =>`, [result.result], Date.now());
   const { description, value: value2, type } = result.result;
   return description ?? (value2 !== undefined ? JSON.stringify(value2) : String(type));
+}
+function unbalanced(code) {
+  let depth = 0;
+  const stripped = code.replace(/\/\/.*$|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/gm, "");
+  for (const char of stripped) {
+    if ("([{".includes(char))
+      depth++;
+    else if (")]}".includes(char))
+      depth--;
+  }
+  return depth > 0;
+}
+async function propertyNames(client, expression) {
+  const result = await client?.Runtime?.evaluate({
+    expression: `(() => { const names = new Set(); for (let o = (${expression}); o != null; o = Object.getPrototypeOf(o)) for (const n of Object.getOwnPropertyNames(o)) names.add(n); return [...names]; })()`,
+    returnByValue: true,
+    throwOnSideEffect: true
+  }).catch(() => null);
+  return Array.isArray(result?.result?.value) ? result.result.value : [];
+}
+var historyFile = () => join3(process.env.XDG_STATE_HOME || join3(homedir2(), ".local", "state"), "webdevtools", "history.jsonl");
+function loadHistory() {
+  try {
+    return readFileSync2(historyFile(), "utf8").split(`
+`).filter(Boolean).map((line) => String(JSON.parse(line)));
+  } catch {
+    return [];
+  }
+}
+function saveHistory(history) {
+  try {
+    mkdirSync(dirname3(historyFile()), { recursive: true });
+    writeFileSync(historyFile(), history.map((h) => JSON.stringify(h)).join(`
+`) + `
+`);
+  } catch {}
 }
 
 // src/console/plugin.tsx
@@ -93853,6 +93892,30 @@ function createNetworkPlugin(deps) {
         key: "n",
         itemIndex: net.selectedNetIndex,
         sourceLocation: () => selected().frame,
+        evalContext: async () => {
+          const r = selected();
+          const response = await body(r);
+          const text = response && !response.base64Encoded ? response.body : undefined;
+          let json;
+          try {
+            json = text != null ? JSON.parse(text) : undefined;
+          } catch {}
+          return {
+            $req: {
+              url: r.url,
+              method: r.method,
+              headers: r.requestHeaders ?? {},
+              body: r.postData
+            },
+            $res: {
+              status: r.status,
+              statusText: r.statusText,
+              headers: r.responseHeaders ?? {},
+              body: text
+            },
+            $json: json
+          };
+        },
         items: () => net.flatNet().map((line) => ({
           label: line.text,
           select: () => {
@@ -97789,8 +97852,11 @@ function App(props) {
   const message = wb.createHost("command").status;
   const report = (text) => message.set(text);
   const breaks = breakCommands(wb.createHost("debugger"), logs, report, () => wb.panels().find((p) => p.domNode)?.domNode?.());
-  onCleanup(listenForCode((code) => runEval(getClient(), code, logs)));
-  const history = [];
+  onCleanup(listenForCode((code) => evalInPage(code)));
+  const history = loadHistory();
+  let continued = [];
+  const [continuedLines, setContinuedLines] = createSignal(0);
+  const [completions, setCompletions] = createSignal("");
   let historyIndex = 0;
   let draft = "";
   let completing = false;
@@ -97828,7 +97894,7 @@ function App(props) {
     help: () => setHelpOpen(true),
     detach: () => handleDetach(),
     clear: logs.clearLogs,
-    eval: (expr) => runEval(getClient(), expr, logs),
+    eval: (expr) => evalInPage(expr),
     ...activePanel()?.commands
   });
   const matches = createMemo(() => {
@@ -97857,12 +97923,51 @@ function App(props) {
       select: () => setEvalText(label + " ")
     }));
   });
+  function remember(expr) {
+    if (!expr.trim() || history.at(-1) === expr)
+      return;
+    history.push(expr);
+    if (history.length > 200)
+      history.shift();
+    saveHistory(history);
+  }
+  async function completeExpression() {
+    const text = evalText();
+    const match = /(?:^|[^\w$.])((?:[\w$]+\.)*)([\w$]*)$/.exec(text);
+    if (!match)
+      return;
+    const [, path = "", prefix = ""] = match;
+    const names = await propertyNames(getClient(), path.slice(0, -1) || "globalThis");
+    const found = names.filter((n) => n.startsWith(prefix)).sort();
+    if (!found.length || evalText() !== text)
+      return;
+    let common = found[0];
+    for (const name of found)
+      while (!name.startsWith(common))
+        common = common.slice(0, -1);
+    setEvalText(text + common.slice(prefix.length));
+    setCompletions(found.length > 1 ? found.slice(0, 12).join("  ") + (found.length > 12 ? "  \u2026" : "") : "");
+  }
   function prompt(initial = "") {
     completing = false;
     historyIndex = history.length;
     setChoice(0);
     setEvalText(initial);
     setEvalOpen(true);
+  }
+  async function evalInPage(expr) {
+    const names = [...new Set(expr.match(/\$[a-z]+\b/g) ?? [])];
+    if (names.length) {
+      const values = {};
+      for (const p of wb.panels())
+        Object.assign(values, await p.evalContext?.().catch(() => ({})));
+      const used = Object.fromEntries(Object.entries(values).filter(([k]) => names.includes(k)));
+      if (Object.keys(used).length)
+        await getClient()?.Runtime.evaluate({
+          expression: `Object.assign(globalThis, ${JSON.stringify(used)})`
+        });
+    }
+    return runEval(getClient(), expr, logs);
   }
   async function execute(line) {
     const [name, ...rest] = line.trim().split(" ");
@@ -97871,7 +97976,7 @@ function App(props) {
       if (name && Object.hasOwn(actions, name))
         await actions[name](rest.join(" "));
       else
-        await runEval(getClient(), line, logs);
+        await evalInPage(line);
     } catch (err) {
       report(String(err));
     }
@@ -97930,6 +98035,10 @@ function App(props) {
       if (key.name === "tab") {
         key.preventDefault();
         const list = matches();
+        if (!list.length && !evalText().startsWith("/")) {
+          completeExpression();
+          return;
+        }
         if (list.length && (completing || key.shift || evalText().startsWith("find ")))
           setChoice((i) => (i + (key.shift ? -1 : 1) + list.length) % list.length);
         completing = true;
@@ -97946,6 +98055,8 @@ function App(props) {
         return;
       }
       if (key.name === "escape") {
+        continued = [];
+        setContinuedLines(0);
         setEvalOpen(false);
         setEvalText("");
       } else if (key.name === "return") {
@@ -97964,11 +98075,26 @@ function App(props) {
           setChoice(0);
           return;
         }
-        if (expr.trim() && history.at(-1) !== expr) {
-          history.push(expr);
-          if (history.length > 200)
-            history.shift();
+        if (!expr.startsWith("/") && (continued.length || unbalanced(expr))) {
+          const lines = [...continued, expr];
+          if (unbalanced(lines.join(`
+`))) {
+            continued = lines;
+            setEvalText("");
+            setContinuedLines(lines.length);
+            return;
+          }
+          continued = [];
+          setContinuedLines(0);
+          setEvalText("");
+          setEvalOpen(false);
+          remember(lines.join(`
+`));
+          execute(lines.join(`
+`));
+          return;
         }
+        remember(expr);
         setEvalText("");
         setEvalOpen(false);
         if (expr.startsWith("/")) {
@@ -98410,8 +98536,8 @@ function App(props) {
           var _el$0 = createElement("text");
           setProp(_el$0, "wrapMode", "none");
           insert(_el$0, (() => {
-            var _c$4 = memo2(() => !!matches().length);
-            return () => _c$4() ? `[${choice() + 1}/${matches().length}] ${matches()[choice()]?.label ?? ""}   Tab cycle` : "\u2191\u2193 history";
+            var _c$4 = memo2(() => !!continuedLines());
+            return () => _c$4() ? `\u2026 ${continuedLines()} more line${continuedLines() > 1 ? "s" : ""} above; close the block to run, Esc cancels` : completions() || (matches().length ? `[${choice() + 1}/${matches().length}] ${matches()[choice()]?.label ?? ""}   Tab cycle` : "\u2191\u2193 history");
           })());
           effect((_$p) => setProp(_el$0, "fg", COLORS.cyanBright, _$p));
           return _el$0;
@@ -98421,6 +98547,7 @@ function App(props) {
           },
           onInput: (value2) => {
             completing = false;
+            setCompletions("");
             setChoice(0);
             setEvalText(value2);
           }
@@ -98596,4 +98723,4 @@ async function run(argv) {
 var argv = typeof Bun !== "undefined" ? Bun.argv : process.argv;
 await run(argv.slice(2));
 
-//# debugId=ECF800E6D9336F4A64756E2164756E21
+//# debugId=1146BA9BC4C6771B64756E2164756E21
