@@ -69,3 +69,24 @@ test("run the selected lines from Neovim in the attached page", async () => {
   while (!editor.message().includes("undefined") && Date.now() < deadline) await Bun.sleep(20);
   expect(editor.message()).toContain("undefined");
 }, 20_000);
+
+test("gd on a CSS rule opens its stylesheet at that rule", async () => {
+  const css = "body {\n  margin: 0;\n}\n\n.card {\n  padding: 4px;\n}\n";
+  await using site = serveSite({
+    "/": html("Styled page", '<link rel="stylesheet" href="/src/app.css"><div class="card">hi</div>'),
+    "/src/app.css": () => new Response(css, { headers: { "content-type": "text/css" } }),
+  });
+  await using machine = await desktop();
+  const editor = await machine.openNeovim("shop", { "src/app.css": css });
+  await using _page = await openPage(site.url("/"));
+  await using tui = await startTui("Styled page");
+  await tui.see("[attached] Styled page");
+  await tui.type(" e");
+  await tui.highlight('class="card"');
+  tui.press("\t");
+  await tui.highlight("padding: 4px;");
+
+  await tui.type("gd");
+
+  expect(await editor.shows("app.css:5")).toBe("app.css:5");
+}, 20_000);

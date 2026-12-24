@@ -18,7 +18,7 @@ export const SIDE_TABS = [{ id: "styles", title: "Styles" }] as const;
 export type SideTab = (typeof SIDE_TABS)[number]["id"];
 
 /** An open edit: declaration `decl` of `block`; `decl === declarations.length` adds a new one. */
-export type StyleEdit = { block: number; decl: number; text: string };
+export type StyleEdit = { block: number; decl: number; text: string; original: Declaration[] };
 
 export type StylesDeps = {
   /** Writes declarations back to the page; the pane refreshes on success. */
@@ -79,7 +79,7 @@ export function createStyles(deps: StylesDeps) {
     setEdit(null);
   };
 
-  const write = (b: number, decls: Declaration[] | null, replay?: "undo" | "redo") => {
+  const write = (b: number, decls: Declaration[] | null, replay?: "undo" | "redo", before?: Declaration[]) => {
     if (saving) return;
     const block = pane().blocks[b];
     if (!block) return;
@@ -93,7 +93,7 @@ export function createStyles(deps: StylesDeps) {
         if (replay === "undo") redo.push(undo.pop()!);
         else if (replay === "redo") undo.push(redo.pop()!);
         else {
-          undo.push({ block: b, before: block.declarations, after: decls });
+          undo.push({ block: b, before: before ?? block.declarations, after: decls });
           if (undo.length > 100) undo.shift();
           redo.length = 0;
         }
@@ -117,34 +117,59 @@ export function createStyles(deps: StylesDeps) {
     const block = editable(line.block);
     if (!block) return;
     if (append || line.decl == null) {
-      setEdit({ block: line.block, decl: block.declarations.length, text: "" });
+      setEdit({ block: line.block, decl: block.declarations.length, text: "", original: block.declarations });
     } else {
       setEdit({
         block: line.block,
         decl: line.decl,
         text: declarationText(block.declarations[line.decl]!).slice(0, -1),
+        original: block.declarations,
       });
     }
+  };
+
+  // Typing previews on the page; writes are chained so the latest text always lands last.
+  let previews: Promise<unknown> = Promise.resolve();
+  let previewed = false;
+  const preview = (b: number, decls: Declaration[]) => {
+    previewed = true;
+    previews = previews.then(() => {
+      const block = pane().blocks[b];
+      return block && deps.write(block, decls).catch(() => undefined);
+    });
+  };
+  const setEditText = (text: string) => {
+    const e = edit();
+    if (!e) return;
+    setEdit({ ...e, text });
+    const decls = e.decl >= e.original.length && !text.trim() ? e.original : editDeclaration(e.original, e.decl, text);
+    if (decls) preview(e.block, decls);
+  };
+  const cancelEdit = () => {
+    const e = edit();
+    setEdit(null);
+    if (e && previewed) preview(e.block, e.original);
+    previewed = false;
   };
 
   const commitEdit = () => {
     const e = edit();
     setEdit(null);
+    previewed = false;
     if (!e) return;
-    const block = pane().blocks[e.block];
-    if (!block) return;
     // An empty new declaration is just a cancelled add.
-    if (e.decl >= block.declarations.length && !e.text.trim()) return;
-    write(e.block, editDeclaration(block.declarations, e.decl, e.text));
+    if (e.decl >= e.original.length && !e.text.trim()) return void preview(e.block, e.original);
+    const decls = editDeclaration(e.original, e.decl, e.text);
+    void previews.then(() => write(e.block, decls, undefined, e.original));
   };
 
   /** Keys while the styles pane has focus. */
   const onKey = (key: KeyEvent, input: string): boolean => {
     const e = edit();
     if (e) {
-      if (key.name === "escape") setEdit(null);
+      if (key.name === "escape") cancelEdit();
       else if (key.name === "return") commitEdit();
-      else if (key.ctrl && input === "u") setEdit({ ...e, text: "" });
+      else if (key.ctrl && input === "u") setEditText("");
       return true;
     }
 
@@ -212,7 +237,7 @@ export function createStyles(deps: StylesDeps) {
     scrollTop,
     setScrollTop,
     edit,
-    setEditText: (text: string) => setEdit((e) => (e ? { ...e, text } : e)),
+    setEditText,
     editing: () => edit() != null,
     rows,
     setRows,

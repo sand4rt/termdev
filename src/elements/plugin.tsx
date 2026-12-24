@@ -7,7 +7,7 @@ import { definePlugin } from "../plugins/api.ts";
 import { keepSelectionVisible } from "../plugins/keepSelectionVisible.ts";
 import { ElementsPanel, handleElementsKey, paneListRows, sidePaneLayout } from "./Elements.tsx";
 import { StyleEditInput, createStyles, type SideTab } from "./StylesPane.tsx";
-import { buildStylePane, getMatchedStyles, setStyleText } from "./styles.ts";
+import { boxModelLines, buildStylePane, getMatchedStyles, setStyleText, type BoxModel } from "./styles.ts";
 import { useDomTree, parseDomLineId } from "./dom.ts";
 import { nodeAtLocation } from "./inspect.ts";
 import { wireDom, getDocument, requestChildNodes, getOuterHTML, highlightNode, hideHighlight } from "./events.ts";
@@ -31,6 +31,20 @@ export function createElementsPlugin(deps: {
       const [paneFocused, setPaneFocused] = createSignal(false);
       const [tab] = createSignal<SideTab>("styles");
 
+      const boxModel = async (c: Client, nodeId: number) => {
+        try {
+          const [{ model }, { computedStyle }] = await Promise.all([
+            c.DOM.getBoxModel({ nodeId }),
+            c.CSS.getComputedStyleForNode({ nodeId }),
+          ]);
+          return boxModelLines(model as BoxModel, Object.fromEntries(computedStyle.map((p) => [p.name, p.value])));
+        } catch {
+          return undefined; // Not rendered (display: none and friends).
+        }
+      };
+      /** Stylesheet URLs by id, for jumping from a rule to its file. */
+      const sheets = new Map<string, string>();
+
       let stylesSeq = 0;
       const refreshStyles = async (keepCursor = false) => {
         const seq = ++stylesSeq;
@@ -38,8 +52,10 @@ export function createElementsPlugin(deps: {
         const id = parseDomLineId(dom.selectedDomNodeId());
         if (!c || id == null || !dom.isElement(id)) return styles.clear("(select an element)");
         try {
-          const matched = await getMatchedStyles(c, id);
-          if (seq === stylesSeq) styles.setPane(buildStylePane(matched, dom.ancestorLabels(id)), { keepCursor });
+          const [matched, box] = await Promise.all([getMatchedStyles(c, id), boxModel(c, id)]);
+          if (seq !== stylesSeq) return;
+          const pane = buildStylePane(matched, dom.ancestorLabels(id));
+          styles.setPane(box ? { ...pane, lines: [...pane.lines, ...box] } : pane, { keepCursor });
         } catch (err) {
           if (seq === stylesSeq) styles.clear(`(styles unavailable: ${String(err)})`);
         }
@@ -94,6 +110,13 @@ export function createElementsPlugin(deps: {
         key: "e",
         itemIndex: dom.selectedDomIndex,
         domNode: () => parseDomLineId(dom.selectedDomNodeId()) ?? undefined,
+        sourceLocation: () => {
+          const line = styles.pane().lines[styles.cursor()];
+          const block = paneFocused() && line?.block != null ? styles.pane().blocks[line.block] : undefined;
+          const url = block?.styleSheetId && sheets.get(block.styleSheetId);
+          if (!url || !block?.range) return;
+          return { url, lineNumber: block.range.startLine, columnNumber: block.range.startColumn };
+        },
         items: () =>
           dom.flatDom().map((line) => ({
             label: line.text,
@@ -111,6 +134,23 @@ export function createElementsPlugin(deps: {
             const result = await edit(outerHTML, "html", signal);
             if (!signal.aborted && result != null && result !== outerHTML)
               await c.DOM.setOuterHTML({ nodeId, outerHTML: result });
+          },
+          class: async (arg) => {
+            const [action, ...names] = arg.trim().split(/\s+/);
+            if (!["add", "remove", "toggle"].includes(action!) || !names.length)
+              throw Error("Use class add|remove|toggle name...");
+            const { c, nodeId } = selected();
+            const { object } = await c.DOM.resolveNode({ nodeId });
+            try {
+              await c.Runtime.callFunctionOn({
+                objectId: object.objectId!,
+                functionDeclaration: `function (names) { for (const name of names) this.classList.${action}(name); }`,
+                arguments: [{ value: names }],
+              });
+            } finally {
+              await c.Runtime.releaseObject({ objectId: object.objectId! });
+            }
+            await refreshStyles(true);
           },
           changes: () => {
             host.log(styles.changes() || "No changes for this element");
@@ -285,6 +325,15 @@ export function createElementsPlugin(deps: {
       );
 
       host.onTarget((target) => {
+        sheets.clear();
+        target.on("CSS.styleSheetAdded", ({ header }) => {
+          if (header.sourceURL) sheets.set(header.styleSheetId, header.sourceURL);
+        });
+        // Re-enabling replays styleSheetAdded for the sheets loaded before we listened.
+        void target
+          .send("CSS.disable")
+          .then(() => target.send("CSS.enable"))
+          .catch(() => {});
         target.onDocument((doc) => {
           documentSignal = doc.signal;
         });

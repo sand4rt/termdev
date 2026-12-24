@@ -94076,6 +94076,39 @@ async function setStyleText(client, block, decls) {
     edits: [{ styleSheetId: block.styleSheetId, range: block.range, text: styleText(decls) }]
   });
 }
+function boxModelLines(model, computed, C = CSS_COLORS) {
+  const sides = (name, suffix = "") => {
+    const values = ["top", "right", "bottom", "left"].map((side) => String(Math.round(parseFloat(computed[`${name}-${side}${suffix}`] ?? "0") || 0)));
+    return values.every((v) => v === values[0]) ? values[0] : values.join(" ");
+  };
+  const size = `${Math.round(model.content[2] - model.content[0])} \xD7 ${Math.round(model.content[5] - model.content[1])}`;
+  const layers = [
+    { label: `margin ${sides("margin")}`, color: C.selector },
+    { label: `border ${sides("border", "-width")}`, color: C.property },
+    { label: `padding ${sides("padding")}`, color: C.value }
+  ];
+  const width = Math.max(26, size.length + 4 + layers.length * 4);
+  const out = [{ segments: [{ text: "" }] }];
+  const frame = (depth, left, fill, right, label = "") => {
+    const inner = width - depth * 4;
+    const prefix = "\u2502 ".repeat(depth), suffix = " \u2502".repeat(depth);
+    const body = label ? ` ${label} `.padEnd(inner - 2, fill) : fill.repeat(inner - 2);
+    return `${prefix}${left}${body}${right}${suffix}`;
+  };
+  layers.forEach((layer, depth) => out.push({ segments: [{ text: frame(depth, "\u250C", "\u2500", "\u2510", layer.label), color: layer.color }] }));
+  const inner = width - layers.length * 4 - 2;
+  const pad = Math.floor((inner - size.length) / 2);
+  out.push({
+    segments: [
+      {
+        text: `${"\u2502 ".repeat(layers.length)}\u2502${" ".repeat(pad)}${size}${" ".repeat(inner - pad - size.length)}\u2502${" \u2502".repeat(layers.length)}`
+      }
+    ]
+  });
+  for (let depth = layers.length - 1;depth >= 0; depth--)
+    out.push({ segments: [{ text: frame(depth, "\u2514", "\u2500", "\u2518"), color: layers[depth].color }] });
+  return out;
+}
 
 // src/elements/StylesPane.tsx
 var SIDE_TABS = [{
@@ -94133,7 +94166,7 @@ function createStyles(deps) {
     setMessage(msg);
     setEdit(null);
   };
-  const write = (b, decls, replay) => {
+  const write = (b, decls, replay, before) => {
     if (saving)
       return;
     const block = pane().blocks[b];
@@ -94153,7 +94186,7 @@ function createStyles(deps) {
       else {
         undo.push({
           block: b,
-          before: block.declarations,
+          before: before ?? block.declarations,
           after: decls
         });
         if (undo.length > 100)
@@ -94182,40 +94215,68 @@ function createStyles(deps) {
       setEdit({
         block: line.block,
         decl: block.declarations.length,
-        text: ""
+        text: "",
+        original: block.declarations
       });
     } else {
       setEdit({
         block: line.block,
         decl: line.decl,
-        text: declarationText(block.declarations[line.decl]).slice(0, -1)
+        text: declarationText(block.declarations[line.decl]).slice(0, -1),
+        original: block.declarations
       });
     }
+  };
+  let previews = Promise.resolve();
+  let previewed = false;
+  const preview = (b, decls) => {
+    previewed = true;
+    previews = previews.then(() => {
+      const block = pane().blocks[b];
+      return block && deps.write(block, decls).catch(() => {
+        return;
+      });
+    });
+  };
+  const setEditText = (text) => {
+    const e = edit();
+    if (!e)
+      return;
+    setEdit({
+      ...e,
+      text
+    });
+    const decls = e.decl >= e.original.length && !text.trim() ? e.original : editDeclaration(e.original, e.decl, text);
+    if (decls)
+      preview(e.block, decls);
+  };
+  const cancelEdit = () => {
+    const e = edit();
+    setEdit(null);
+    if (e && previewed)
+      preview(e.block, e.original);
+    previewed = false;
   };
   const commitEdit = () => {
     const e = edit();
     setEdit(null);
+    previewed = false;
     if (!e)
       return;
-    const block = pane().blocks[e.block];
-    if (!block)
-      return;
-    if (e.decl >= block.declarations.length && !e.text.trim())
-      return;
-    write(e.block, editDeclaration(block.declarations, e.decl, e.text));
+    if (e.decl >= e.original.length && !e.text.trim())
+      return void preview(e.block, e.original);
+    const decls = editDeclaration(e.original, e.decl, e.text);
+    previews.then(() => write(e.block, decls, undefined, e.original));
   };
   const onKey = (key, input) => {
     const e = edit();
     if (e) {
       if (key.name === "escape")
-        setEdit(null);
+        cancelEdit();
       else if (key.name === "return")
         commitEdit();
       else if (key.ctrl && input === "u")
-        setEdit({
-          ...e,
-          text: ""
-        });
+        setEditText("");
       return true;
     }
     const target = movementTarget(key, input, cursor(), rows());
@@ -94286,10 +94347,7 @@ ${body}
     scrollTop,
     setScrollTop,
     edit,
-    setEditText: (text) => setEdit((e) => e ? {
-      ...e,
-      text
-    } : e),
+    setEditText,
     editing: () => edit() != null,
     rows,
     setRows,
@@ -95113,6 +95171,23 @@ function createElementsPlugin(deps) {
       const treeRows = () => layout().treeRows;
       const [paneFocused, setPaneFocused] = createSignal(false);
       const [tab] = createSignal("styles");
+      const boxModel = async (c, nodeId) => {
+        try {
+          const [{
+            model
+          }, {
+            computedStyle
+          }] = await Promise.all([c.DOM.getBoxModel({
+            nodeId
+          }), c.CSS.getComputedStyleForNode({
+            nodeId
+          })]);
+          return boxModelLines(model, Object.fromEntries(computedStyle.map((p) => [p.name, p.value])));
+        } catch {
+          return;
+        }
+      };
+      const sheets = new Map;
       let stylesSeq = 0;
       const refreshStyles = async (keepCursor = false) => {
         const seq = ++stylesSeq;
@@ -95121,11 +95196,16 @@ function createElementsPlugin(deps) {
         if (!c || id == null || !dom.isElement(id))
           return styles.clear("(select an element)");
         try {
-          const matched = await getMatchedStyles(c, id);
-          if (seq === stylesSeq)
-            styles.setPane(buildStylePane(matched, dom.ancestorLabels(id)), {
-              keepCursor
-            });
+          const [matched, box] = await Promise.all([getMatchedStyles(c, id), boxModel(c, id)]);
+          if (seq !== stylesSeq)
+            return;
+          const pane = buildStylePane(matched, dom.ancestorLabels(id));
+          styles.setPane(box ? {
+            ...pane,
+            lines: [...pane.lines, ...box]
+          } : pane, {
+            keepCursor
+          });
         } catch (err) {
           if (seq === stylesSeq)
             styles.clear(`(styles unavailable: ${String(err)})`);
@@ -95183,6 +95263,18 @@ function createElementsPlugin(deps) {
         key: "e",
         itemIndex: dom.selectedDomIndex,
         domNode: () => parseDomLineId(dom.selectedDomNodeId()) ?? undefined,
+        sourceLocation: () => {
+          const line = styles.pane().lines[styles.cursor()];
+          const block = paneFocused() && line?.block != null ? styles.pane().blocks[line.block] : undefined;
+          const url = block?.styleSheetId && sheets.get(block.styleSheetId);
+          if (!url || !block?.range)
+            return;
+          return {
+            url,
+            lineNumber: block.range.startLine,
+            columnNumber: block.range.startColumn
+          };
+        },
         items: () => dom.flatDom().map((line) => ({
           label: line.text,
           select: () => {
@@ -95210,6 +95302,34 @@ function createElementsPlugin(deps) {
                 nodeId,
                 outerHTML: result
               });
+          },
+          class: async (arg) => {
+            const [action, ...names] = arg.trim().split(/\s+/);
+            if (!["add", "remove", "toggle"].includes(action) || !names.length)
+              throw Error("Use class add|remove|toggle name...");
+            const {
+              c,
+              nodeId
+            } = selected();
+            const {
+              object
+            } = await c.DOM.resolveNode({
+              nodeId
+            });
+            try {
+              await c.Runtime.callFunctionOn({
+                objectId: object.objectId,
+                functionDeclaration: `function (names) { for (const name of names) this.classList.${action}(name); }`,
+                arguments: [{
+                  value: names
+                }]
+              });
+            } finally {
+              await c.Runtime.releaseObject({
+                objectId: object.objectId
+              });
+            }
+            await refreshStyles(true);
           },
           changes: () => {
             host.log(styles.changes() || "No changes for this element");
@@ -95426,6 +95546,14 @@ function createElementsPlugin(deps) {
         });
       }));
       host.onTarget((target) => {
+        sheets.clear();
+        target.on("CSS.styleSheetAdded", ({
+          header
+        }) => {
+          if (header.sourceURL)
+            sheets.set(header.styleSheetId, header.sourceURL);
+        });
+        target.send("CSS.disable").then(() => target.send("CSS.enable")).catch(() => {});
         target.onDocument((doc) => {
           documentSignal = doc.signal;
         });
@@ -98240,4 +98368,4 @@ async function run(argv) {
 var argv = typeof Bun !== "undefined" ? Bun.argv : process.argv;
 await run(argv.slice(2));
 
-//# debugId=2139920D2C3064D464756E2164756E21
+//# debugId=1B50FA6AF1D217D664756E2164756E21

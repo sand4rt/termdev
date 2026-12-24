@@ -177,3 +177,46 @@ export async function setStyleText(client: Client | null, block: StyleBlock, dec
     edits: [{ styleSheetId: block.styleSheetId, range: block.range, text: styleText(decls) }],
   });
 }
+
+type Quad = number[];
+export type BoxModel = { content: Quad; padding: Quad; border: Quad; margin: Quad };
+
+/** Margin, border, padding and content size drawn as nested boxes, like the Chrome box model diagram. */
+export function boxModelLines(model: BoxModel, computed: Record<string, string>, C: CssColors = CSS_COLORS): StyleLine[] {
+  const sides = (name: string, suffix = "") => {
+    const values = ["top", "right", "bottom", "left"].map((side) =>
+      String(Math.round(parseFloat(computed[`${name}-${side}${suffix}`] ?? "0") || 0)),
+    );
+    return values.every((v) => v === values[0]) ? values[0]! : values.join(" ");
+  };
+  const size = `${Math.round(model.content[2]! - model.content[0]!)} × ${Math.round(model.content[5]! - model.content[1]!)}`;
+  const layers = [
+    { label: `margin ${sides("margin")}`, color: C.selector },
+    { label: `border ${sides("border", "-width")}`, color: C.property },
+    { label: `padding ${sides("padding")}`, color: C.value },
+  ];
+  const width = Math.max(26, size.length + 4 + layers.length * 4);
+  const out: StyleLine[] = [{ segments: [{ text: "" }] }];
+  const frame = (depth: number, left: string, fill: string, right: string, label = "") => {
+    const inner = width - depth * 4;
+    const prefix = "│ ".repeat(depth),
+      suffix = " │".repeat(depth);
+    const body = label ? ` ${label} `.padEnd(inner - 2, fill) : fill.repeat(inner - 2);
+    return `${prefix}${left}${body}${right}${suffix}`;
+  };
+  layers.forEach((layer, depth) =>
+    out.push({ segments: [{ text: frame(depth, "┌", "─", "┐", layer.label), color: layer.color }] }),
+  );
+  const inner = width - layers.length * 4 - 2;
+  const pad = Math.floor((inner - size.length) / 2);
+  out.push({
+    segments: [
+      {
+        text: `${"│ ".repeat(layers.length)}│${" ".repeat(pad)}${size}${" ".repeat(inner - pad - size.length)}│${" │".repeat(layers.length)}`,
+      },
+    ],
+  });
+  for (let depth = layers.length - 1; depth >= 0; depth--)
+    out.push({ segments: [{ text: frame(depth, "└", "─", "┘"), color: layers[depth]!.color }] });
+  return out;
+}
