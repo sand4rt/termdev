@@ -49,3 +49,23 @@ test("gd follows a dev server's inline source map to the TypeScript line", async
 
   expect(await editor.shows("cart.ts:6")).toBe("cart.ts:6");
 }, 20_000);
+
+test("run the selected lines from Neovim in the attached page", async () => {
+  await using site = serveSite({ "/": html("Scratch page") });
+  await using machine = await desktop();
+  const editor = await machine.openNeovim("shop", { "notes.js": "" });
+  await using page = await openPage(site.url("/"));
+  await using tui = await startTui("Scratch page");
+  await tui.see("[attached] Scratch page");
+
+  editor.command("edit notes.js");
+  editor.write("document.title = 'from nvim';\nconsole.log('ran', 6 * 7);\nthrow Error('not selected');");
+  editor.command("1,2WebDevToolsRun");
+
+  await tui.see("ran 42");
+  expect(await page.title()).toBe("from nvim");
+  await tui.notSee("not selected");
+  const deadline = Date.now() + 3000;
+  while (!editor.message().includes("undefined") && Date.now() < deadline) await Bun.sleep(20);
+  expect(editor.message()).toContain("undefined");
+}, 20_000);

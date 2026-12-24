@@ -28,6 +28,7 @@ export async function desktop() {
         ["nvim", "--headless", "-u", "NONE", "-i", "NONE", "--listen", socket, `+luafile ${BRIDGE}`],
         {
           cwd: root,
+        env: { ...process.env },
           stdout: "ignore",
           stderr: "ignore",
         },
@@ -38,6 +39,12 @@ export async function desktop() {
       while (ask("exists(':DebugAttach')") !== "2") await Bun.sleep(20);
       return {
         /** What the developer is looking at, as "file:line". */
+        /** Runs an Ex command, as if typed after `:`. */
+        command: (cmd: string) => ask(`execute(${JSON.stringify(cmd)})`),
+        /** Replaces the current buffer's text. */
+        write: (text: string) => ask(`setline(1, ${JSON.stringify(text.split("\n"))})`),
+        /** The last message Neovim showed. */
+        message: () => ask("trim(execute('1messages'))"),
         cursor: () => ask(`expand('%:t') . ':' . line('.')`),
         async shows(position: string) {
           const deadline = Date.now() + 5000;

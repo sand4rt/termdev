@@ -52,6 +52,8 @@ export type PanelOptions = {
   /** Location of the selection (zero-based browser coordinates). */
   sourceLocation?: () => import('../editor.ts').Frame | undefined;
   commands?: Record<string, (argument: string) => unknown>;
+  /** DOM node id (in this session) of the selected element, for DOM breakpoints. */
+  domNode?: () => number | undefined;
   /** Searchable items. Selecting an item should reveal it in this panel. */
   items?: () => { label: string; select: () => void }[];
   itemIndex?: Accessor<number>;

@@ -93,6 +93,7 @@ export function createElementsPlugin(deps: {
         color: COLORS.cyanBright,
         key: "e",
         itemIndex: dom.selectedDomIndex,
+        domNode: () => parseDomLineId(dom.selectedDomNodeId()) ?? undefined,
         items: () =>
           dom.flatDom().map((line) => ({
             label: line.text,

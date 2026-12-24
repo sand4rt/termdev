@@ -30,16 +30,16 @@ export async function runEval(
     appendTextLog: (line: string) => void;
     appendEntryLog: (label: string, args?: RemoteObject[], timestamp?: number) => void;
   },
-): Promise<void> {
+): Promise<string> {
   const expr = expression.trim();
-  if (!expr) return;
+  if (!expr) return "";
 
   logs.appendTextLog(`[eval] ${expr}`);
 
   const result = await evaluate(client, expr);
   if (!result) {
     logs.appendTextLog("[eval] ! not attached (select a target and press Enter)");
-    return;
+    return "not attached";
   }
 
   if (result.exceptionDetails) {
@@ -48,10 +48,11 @@ export async function runEval(
     if (result.exceptionDetails.exception) {
       logs.appendEntryLog(`eval!`, [result.exceptionDetails.exception], Date.now());
     }
-    return;
+    return result.exceptionDetails.exception?.description ?? text;
   }
 
-  if (result.result) {
-    logs.appendEntryLog(`eval =>`, [result.result], Date.now());
-  }
+  if (!result.result) return "";
+  logs.appendEntryLog(`eval =>`, [result.result], Date.now());
+  const { description, value, type } = result.result as { description?: string; value?: unknown; type?: string };
+  return description ?? (value !== undefined ? JSON.stringify(value) : String(type));
 }

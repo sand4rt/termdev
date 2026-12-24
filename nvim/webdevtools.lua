@@ -32,6 +32,34 @@ do
     vim.cmd.startinsert()
   end, { nargs = '?' })
 
+  -- Sends code to the most recently started webdevtools and echoes the result.
+  local function run(code)
+    local dir = os.getenv('XDG_RUNTIME_DIR') or vim.fn.fnamemodify(vim.fn.tempname(), ':h:h')
+    local sockets = vim.fn.glob(dir .. '/webdevtools.*.sock', false, true)
+    table.sort(sockets, function(a, b) return vim.fn.getftime(a) > vim.fn.getftime(b) end)
+    if not sockets[1] then return vim.notify('No webdevtools running', vim.log.levels.WARN) end
+    local pipe, reply = vim.uv.new_pipe(false), ''
+    pipe:connect(sockets[1], function(err)
+      if err then
+        pipe:close()
+        return vim.schedule(function() vim.notify('webdevtools: ' .. err, vim.log.levels.ERROR) end)
+      end
+      pipe:write(vim.json.encode({ code = code }) .. '\n')
+      pipe:read_start(function(_, chunk)
+        if chunk then reply = reply .. chunk return end
+        pipe:close()
+        vim.schedule(function()
+          local ok, msg = pcall(vim.json.decode, reply)
+          vim.api.nvim_echo({ { ok and tostring(msg.result) or reply } }, true, {})
+        end)
+      end)
+    end)
+  end
+
+  vim.api.nvim_create_user_command('WebDevToolsRun', function(opts)
+    run(table.concat(vim.api.nvim_buf_get_lines(0, opts.line1 - 1, opts.line2, false), '\n'))
+  end, { range = '%' })
+
   local function edit(path)
     vim.cmd('new')
     local buf = vim.api.nvim_get_current_buf()

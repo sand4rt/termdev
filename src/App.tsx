@@ -6,6 +6,7 @@ import {
   getOwner,
   runWithOwner,
   onMount,
+  onCleanup,
   untrack,
   For,
   Show,
@@ -21,6 +22,8 @@ import { hintKey, HelpDialog, movementTarget } from "./Rows.tsx";
 import { browserCommands, fuzzy } from "./commands.ts";
 import { editor, source } from "./editor.ts";
 import { monitor } from "./monitor.ts";
+import { breakCommands } from "./debugger.ts";
+import { listenForCode } from "./run.ts";
 import { clamp, truncate } from "./tree.ts";
 import { COLORS, ICONS, KEYBINDS } from "./theme.ts";
 import { matchCombo, type KeybindAction } from "./keybinds.ts";
@@ -287,6 +290,10 @@ export function App(props: AppProps) {
   }
   const message = wb.createHost("command").status;
   const report = (text: string) => message.set(text);
+  const breaks = breakCommands(wb.createHost("debugger"), logs, report, () =>
+    wb.panels().find((p) => p.domNode)?.domNode?.(),
+  );
+  onCleanup(listenForCode((code) => runEval(getClient(), code, logs)));
   const history: string[] = [];
   let historyIndex = 0;
   let draft = "";
@@ -294,6 +301,7 @@ export function App(props: AppProps) {
   const [choice, setChoice] = createSignal(0);
   const commands = (): Record<string, (arg: string) => unknown> => ({
     ...browserCommands(getClient, report),
+    ...breaks,
     source: async () => {
       const { item, server } = await source(activePanel()?.sourceLocation?.());
       await editor("source", item, server);

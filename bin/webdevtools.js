@@ -91946,6 +91946,121 @@ var monitor = definePlugin({
   }
 });
 
+// src/debugger.ts
+var describe = ({ reason, data }) => {
+  if (reason === "XHR")
+    return `fetch ${data?.url ?? ""}`;
+  if (reason === "DOM")
+    return "DOM change";
+  if (reason === "EventListener")
+    return (data?.eventName ?? "event").replace(/^listener:/, "");
+  return reason;
+};
+function breakCommands(host, logs, report, domNode) {
+  let session = null;
+  let undo = [];
+  host.onTarget((target) => {
+    session = target;
+    undo = [];
+    const scripts = new Map;
+    target.on("Debugger.scriptParsed", ({ scriptId, url }) => scripts.set(scriptId, url));
+    target.on("Debugger.paused", (paused) => {
+      const first = paused.callFrames[0];
+      const top = first && { ...first, url: first.url || scripts.get(first.location.scriptId) || "" };
+      if (paused.reason === "EventListener" && top && !top.url)
+        return void target.send("Debugger.resume");
+      const file = top?.url.split("/").pop() || "anonymous";
+      const where = top ? ` at ${file}:${top.location.lineNumber + 1}` : "";
+      const frame = top && { url: top.url, lineNumber: top.location.lineNumber, columnNumber: top.location.columnNumber };
+      logs.appendEntryLog(`\u23F8 Paused on ${describe(paused)}${where}  (:continue)`, [], Date.now(), frame);
+      report(`Paused on ${describe(paused)}${where}`);
+    });
+    target.signal.addEventListener("abort", () => session = null, { once: true });
+  });
+  const page = () => {
+    if (!session)
+      throw Error("Attach to a tab first");
+    return session;
+  };
+  return {
+    break: async (arg) => {
+      const [kind, ...rest] = arg.trim().split(/\s+/);
+      const s = page();
+      await s.send("Debugger.enable");
+      if (kind === "click" || kind === "submit" || kind === "keydown" || kind === "input") {
+        await s.send("DOMDebugger.setEventListenerBreakpoint", { eventName: kind });
+        undo.push(() => s.send("DOMDebugger.removeEventListenerBreakpoint", { eventName: kind }));
+        report(`Break on ${kind}`);
+      } else if (kind === "fetch") {
+        const url = rest.join(" ");
+        await s.send("DOMDebugger.setXHRBreakpoint", { url });
+        undo.push(() => s.send("DOMDebugger.removeXHRBreakpoint", { url }));
+        report(`Break on fetch ${url}`.trim());
+      } else if (kind === "dom") {
+        const nodeId = domNode();
+        if (nodeId == null)
+          throw Error("Select an element in Elements first");
+        for (const type of ["subtree-modified", "attribute-modified", "node-removed"]) {
+          await s.send("DOMDebugger.setDOMBreakpoint", { nodeId, type });
+          undo.push(() => s.send("DOMDebugger.removeDOMBreakpoint", { nodeId, type }));
+        }
+        report("Break on DOM change");
+      } else
+        throw Error("Use break click|submit|keydown|input, break fetch [url] or break dom");
+    },
+    unbreak: async () => {
+      const s = page();
+      await Promise.all(undo.map((remove) => remove().catch(() => {
+        return;
+      })));
+      undo = [];
+      await s.send("Debugger.disable");
+      report("Breakpoints removed");
+    },
+    continue: async () => {
+      await page().send("Debugger.resume");
+      report("Resumed");
+    }
+  };
+}
+
+// src/run.ts
+import { tmpdir as tmpdir2 } from "os";
+import { join as join2 } from "path";
+import { rm as rm2 } from "fs/promises";
+import { rmSync } from "fs";
+function listenForCode(run) {
+  const path = join2(process.env.XDG_RUNTIME_DIR || tmpdir2(), `webdevtools.${process.pid}.sock`);
+  rmSync(path, { force: true });
+  let buffered = "";
+  const server = Bun.listen({
+    unix: path,
+    socket: {
+      async data(socket, chunk) {
+        buffered += chunk.toString();
+        const end = buffered.indexOf(`
+`);
+        if (end < 0)
+          return;
+        const line = buffered.slice(0, end);
+        buffered = "";
+        let result;
+        try {
+          result = await run(String(JSON.parse(line).code ?? ""));
+        } catch (err) {
+          result = String(err);
+        }
+        socket.end(JSON.stringify({ result }) + `
+`);
+      }
+    }
+  });
+  return () => {
+    server.stop(true);
+    rm2(path, { force: true });
+  };
+}
+
 // src/browser-tabs/BrowserTabs.tsx
 init_index_bun();
 init_index_bun();
@@ -92649,12 +92764,12 @@ async function evaluate(client, expression) {
 async function runEval(client, expression, logs) {
   const expr = expression.trim();
   if (!expr)
-    return;
+    return "";
   logs.appendTextLog(`[eval] ${expr}`);
   const result = await evaluate(client, expr);
   if (!result) {
     logs.appendTextLog("[eval] ! not attached (select a target and press Enter)");
-    return;
+    return "not attached";
   }
   if (result.exceptionDetails) {
     const text = String(result.exceptionDetails.text ?? "exception");
@@ -92662,11 +92777,13 @@ async function runEval(client, expression, logs) {
     if (result.exceptionDetails.exception) {
       logs.appendEntryLog(`eval!`, [result.exceptionDetails.exception], Date.now());
     }
-    return;
+    return result.exceptionDetails.exception?.description ?? text;
   }
-  if (result.result) {
-    logs.appendEntryLog(`eval =>`, [result.result], Date.now());
-  }
+  if (!result.result)
+    return "";
+  logs.appendEntryLog(`eval =>`, [result.result], Date.now());
+  const { description, value: value2, type } = result.result;
+  return description ?? (value2 !== undefined ? JSON.stringify(value2) : String(type));
 }
 
 // src/console/plugin.tsx
@@ -95065,6 +95182,7 @@ function createElementsPlugin(deps) {
         color: COLORS.cyanBright,
         key: "e",
         itemIndex: dom.selectedDomIndex,
+        domNode: () => parseDomLineId(dom.selectedDomNodeId()) ?? undefined,
         items: () => dom.flatDom().map((line) => ({
           label: line.text,
           select: () => {
@@ -97314,6 +97432,8 @@ function App(props) {
   }
   const message = wb.createHost("command").status;
   const report = (text) => message.set(text);
+  const breaks = breakCommands(wb.createHost("debugger"), logs, report, () => wb.panels().find((p) => p.domNode)?.domNode?.());
+  onCleanup(listenForCode((code) => runEval(getClient(), code, logs)));
   const history = [];
   let historyIndex = 0;
   let draft = "";
@@ -97321,6 +97441,7 @@ function App(props) {
   const [choice, setChoice] = createSignal(0);
   const commands = () => ({
     ...browserCommands(getClient, report),
+    ...breaks,
     source: async () => {
       const {
         item,
@@ -98119,4 +98240,4 @@ async function run(argv) {
 var argv = typeof Bun !== "undefined" ? Bun.argv : process.argv;
 await run(argv.slice(2));
 
-//# debugId=0A8B92C31FF8A4BD64756E2164756E21
+//# debugId=2139920D2C3064D464756E2164756E21

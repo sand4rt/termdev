@@ -240,6 +240,13 @@ when available. The resolver checks local project files and adjacent `.map` file
 `Space b` toggles a breakpoint there. `Space d` (`:debug`) requests a DAP attach
 to the current tab URL. `:DebugAttach [url]` in Neovim uses localhost:9222.
 
+`:'<,'>WebDevToolsRun` (or `:WebDevToolsRun` for the whole buffer) runs the lines in the attached page
+and echoes the result in Neovim.
+
+`:break click` (also `submit`, `keydown`, `input`), `:break fetch [url part]` and `:break dom` (the element
+selected in Elements) pause the page right there. The pause shows up in Logs with its location, so `gd` opens it in
+Neovim. `:continue` resumes and `:unbreak` removes them all.
+
 `:quickfix` exports the latest resolvable browser errors to quickfix and diagnostics.
 `:scratch`, `:edit` and `:resend` open one-shot Neovim drafts. Write to run JavaScript,
 replace outer HTML or send the edited same-origin request without credentials.
