@@ -59,7 +59,13 @@ export function createConsolePlugin(deps: {
                 ),
               ),
             );
-            await editor("quickfix", items.filter(Boolean));
+            const found = items.filter((n) => n !== null);
+            const server = found[0]?.server;
+            await editor(
+              "quickfix",
+              found.filter((n) => n.server === server).map((n) => n.item),
+              server,
+            );
           },
         },
         hints: ["j/k select", "z expand", "/ filter", "c clear", "f follow"],

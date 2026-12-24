@@ -294,8 +294,14 @@ export function App(props: AppProps) {
   const [choice, setChoice] = createSignal(0);
   const commands = (): Record<string, (arg: string) => unknown> => ({
     ...browserCommands(getClient, report),
-    source: async () => editor("source", await source(activePanel()?.sourceLocation?.())),
-    breakpoint: async () => editor("breakpoint", await source(activePanel()?.sourceLocation?.())),
+    source: async () => {
+      const { item, server } = await source(activePanel()?.sourceLocation?.());
+      await editor("source", item, server);
+    },
+    breakpoint: async () => {
+      const { item, server } = await source(activePanel()?.sourceLocation?.());
+      await editor("breakpoint", item, server);
+    },
     debug: () => {
       const i = attachedIndex();
       if (i == null) throw Error("Attach to a tab first");

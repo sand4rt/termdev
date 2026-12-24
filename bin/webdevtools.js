@@ -91700,7 +91700,7 @@ function browserCommands(client, report) {
 
 // src/editor.ts
 import { SourceMap } from "module";
-import { realpath, stat, mkdtemp, rm, watch } from "fs/promises";
+import { readdir, realpath, stat, mkdtemp, rm, watch } from "fs/promises";
 import { tmpdir } from "os";
 import { resolve as resolve2, dirname as dirname2, sep } from "path";
 async function edit(text, extension, signal) {
@@ -91724,43 +91724,119 @@ async function edit(text, extension, signal) {
     await rm(dir, { recursive: true, force: true });
   }
 }
-async function editor(action, data) {
-  const server = process.env.WEBDEVTOOLS_NVIM || process.env.NVIM;
-  if (!server)
-    throw Error("Launch with :WebDevTools in Neovim or set WEBDEVTOOLS_NVIM");
-  const payload = Buffer.from(JSON.stringify({ action, data })).toString("base64");
-  if (payload.length > 120000)
-    throw Error("Editor payload too large");
-  const proc = Bun.spawn(["nvim", "--server", server, "--remote-expr", `luaeval("WebDevToolsReceive(_A)", '${payload}')`], { stdout: "pipe", stderr: "pipe" });
+async function ask(server, expression) {
+  const proc = Bun.spawn(["nvim", "--server", server, "--remote-expr", expression], {
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 3000
+  });
   const [out, err, code] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
     proc.exited
   ]);
-  if (code || out.trim() !== "ok")
-    throw Error(err || out || "Editor bridge unavailable");
+  if (code)
+    throw Error(err || "Neovim did not answer");
+  return out.trim();
+}
+async function editors() {
+  const launcher = process.env.WEBDEVTOOLS_NVIM || process.env.NVIM;
+  if (launcher)
+    return [{ server: launcher, root: process.env.WEBDEVTOOLS_ROOT || process.cwd(), focused: 0 }];
+  const runtime = process.env.XDG_RUNTIME_DIR;
+  const entries = runtime ? await readdir(runtime).catch(() => []) : [];
+  const sockets = entries.filter((name) => /^nvim\..*\.0$/.test(name));
+  const found = await Promise.all(sockets.map(async (name) => {
+    const server = resolve2(runtime, name);
+    try {
+      const probe = `luaeval("WebDevToolsReceive and {vim.fn.getcwd(), vim.g.webdevtools_focus or 0} or {}")`;
+      const [root, focused] = JSON.parse(await ask(server, `json_encode(${probe})`));
+      return root ? { server, root: String(root), focused: Number(focused) } : null;
+    } catch {
+      return null;
+    }
+  }));
+  const list = found.filter((editor) => editor !== null).sort((a, b) => b.focused - a.focused);
+  if (!list.length)
+    throw Error("No running Neovim found");
+  return list;
+}
+async function editor(action, data, server) {
+  server ??= (await editors())[0].server;
+  const payload = Buffer.from(JSON.stringify({ action, data })).toString("base64");
+  if (payload.length > 120000)
+    throw Error("Editor payload too large");
+  const out = await ask(server, `luaeval("WebDevToolsReceive(_A)", '${payload}')`);
+  if (out !== "ok")
+    throw Error(out || "Editor bridge unavailable");
+}
+async function servedMap(url) {
+  if (!/^https?:$/.test(url.protocol))
+    return;
+  try {
+    const get = async (from) => {
+      const response = await fetch(from, { signal: AbortSignal.timeout(3000) });
+      if (!response.ok)
+        throw Error(response.statusText);
+      return response.text();
+    };
+    const reference = [...(await get(url)).matchAll(/^\/\/[#@] sourceMappingURL=(\S+)/gm)].at(-1)?.[1];
+    if (!reference)
+      return;
+    if (reference.startsWith("data:"))
+      return { map: JSON.parse(await (await fetch(reference)).text()), base: url };
+    const location = new URL(reference, url);
+    if (location.origin !== url.origin)
+      return;
+    return { map: JSON.parse(await get(location)), base: location };
+  } catch {
+    return;
+  }
 }
 async function source(frame, text = "") {
   if (!frame?.url)
     throw Error("No source location");
-  const root = await realpath(process.env.WEBDEVTOOLS_ROOT || process.cwd());
+  const url = new URL(frame.url, "http://localhost");
+  const served = await servedMap(url);
+  for (const { server, root } of await editors()) {
+    try {
+      return { item: await locate(await realpath(root), url, frame, served, text), server };
+    } catch {}
+  }
+  throw Error("Source is not part of an open project");
+}
+async function locate(root, url, frame, served, text) {
   const local = async (path) => {
     const file = await realpath(path);
     if (!file.startsWith(root + sep) || !(await stat(file)).isFile())
       throw Error("Source outside project");
     return file;
   };
-  const url = new URL(frame.url, "http://localhost");
-  const path = decodeURIComponent(url.pathname).replace(/^\/@fs\//, "/");
-  const filename = await local(path.startsWith(root + sep) ? path : resolve2(root, "." + path));
+  const inProject = (url) => {
+    const path = decodeURIComponent(url.pathname).replace(/^\/@fs\//, "/");
+    return local(path.startsWith(root + sep) ? path : resolve2(root, "." + path));
+  };
   const line = frame.lineNumber ?? 0, column = frame.columnNumber ?? 0;
+  const original = async ({ map, base }, find) => {
+    const entry = new SourceMap(map).findEntry(line, column);
+    if (!("originalSource" in entry) || entry.generatedLine !== line)
+      return;
+    const path = entry.originalSource.replace(/^webpack:\/\/[^/]*\//, "");
+    return { filename: await find(path), lnum: entry.originalLine + 1, col: entry.originalColumn + 1, text };
+  };
+  if (served) {
+    const mapped = await original(served, (path) => inProject(new URL(path, served.base))).catch(() => {
+      return;
+    });
+    if (mapped)
+      return mapped;
+  }
+  const filename = await inProject(url);
   try {
-    const map = await local(filename + ".map");
-    const entry = new SourceMap(await Bun.file(map).json()).findEntry(line, column);
-    if ("originalSource" in entry && entry.generatedLine === line) {
-      const original = await local(resolve2(dirname2(map), entry.originalSource));
-      return { filename: original, lnum: entry.originalLine + 1, col: entry.originalColumn + 1, text };
-    }
+    const file = await local(filename + ".map");
+    const mapped = await original({ map: await Bun.file(file).json(), base: url }, (path) => local(resolve2(dirname2(file), path)));
+    if (mapped)
+      return mapped;
   } catch {}
   return { filename, lnum: line + 1, col: column + 1, text };
 }
@@ -92714,7 +92790,9 @@ function createConsolePlugin(deps) {
             const errors = logs.logTree().filter((n) => n.frame && /exception|console\.error/.test(n.label ?? "")).slice(-100);
             const items = await Promise.all(errors.map((n) => source(n.frame, String(n.args?.[0]?.description ?? n.args?.[0]?.value ?? n.label).split(`
 `)[0]).catch(() => null)));
-            await editor("quickfix", items.filter(Boolean));
+            const found = items.filter((n) => n !== null);
+            const server = found[0]?.server;
+            await editor("quickfix", found.filter((n) => n.server === server).map((n) => n.item), server);
           }
         },
         hints: ["j/k select", "z expand", "/ filter", "c clear", "f follow"],
@@ -97218,8 +97296,20 @@ function App(props) {
   const [choice, setChoice] = createSignal(0);
   const commands = () => ({
     ...browserCommands(getClient, report),
-    source: async () => editor("source", await source(activePanel()?.sourceLocation?.())),
-    breakpoint: async () => editor("breakpoint", await source(activePanel()?.sourceLocation?.())),
+    source: async () => {
+      const {
+        item,
+        server
+      } = await source(activePanel()?.sourceLocation?.());
+      await editor("source", item, server);
+    },
+    breakpoint: async () => {
+      const {
+        item,
+        server
+      } = await source(activePanel()?.sourceLocation?.());
+      await editor("breakpoint", item, server);
+    },
     debug: () => {
       const i = attachedIndex();
       if (i == null)
@@ -97916,4 +98006,4 @@ async function run(argv) {
 var argv = typeof Bun !== "undefined" ? Bun.argv : process.argv;
 await run(argv.slice(2));
 
-//# debugId=7CDBCF1960789D2764756E2164756E21
+//# debugId=5E747E3BF047C47F64756E2164756E21

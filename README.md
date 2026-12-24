@@ -230,7 +230,9 @@ Panel commands are available when that panel is selected:
 
 ### Neovim bridge
 
-With the `webdevtools.lua` integration loaded, run `:WebDevTools [target]`
+With `nvim/webdevtools.lua` loaded, webdevtools started anywhere (for example from a qutebrowser binding)
+finds your running Neovim: `gd` picks the one whose working directory contains the file, other actions the
+one used last. `gd` follows the source maps your dev server serves. You can also run `:WebDevTools [target]`
 in Neovim. Alternatively set `WEBDEVTOOLS_NVIM` to `v:servername` and
 `WEBDEVTOOLS_ROOT` to the project directory before launching the TUI.
 `gd` opens a console call site, request initiator or React development source

@@ -1,0 +1,51 @@
+import { expect, test } from "bun:test";
+import { html, openPage, serveSite, startTui } from "./testing/harness.tsx";
+import { desktop } from "./testing/neovim.ts";
+
+const script = (body: string) => () => new Response(body, { headers: { "content-type": "text/javascript" } });
+
+test("gd jumps to the failing line in the Neovim already open on that project", async () => {
+  const source = "document.querySelector('button').onclick = () => {\n  console.error('card declined');\n};\n";
+  await using site = serveSite({
+    "/": html("Pay page", '<button>Pay</button><script type="module" src="/src/pay.js"></script>'),
+    "/src/pay.js": script(source),
+  });
+  await using machine = await desktop();
+  const other = await machine.openNeovim("blog", { "src/post.js": "// unrelated\n" });
+  const shop = await machine.openNeovim("shop", { "src/pay.js": source });
+  await using page = await openPage(site.url("/"));
+  await using tui = await startTui("Pay page");
+  await tui.see("[attached] Pay page");
+  await page.click("button");
+  await tui.selected("card declined");
+
+  await tui.type("gd");
+
+  expect(await shop.shows("pay.js:2")).toBe("pay.js:2");
+  expect(other.cursor()).toBe(":1");
+}, 20_000);
+
+test("gd follows a dev server's inline source map to the TypeScript line", async () => {
+  // As served by Vite and friends: the types are gone, so the error moved from line 6 to line 2.
+  const original =
+    "type Cart = {\n  total: number;\n};\n\nconst cart: Cart = { total: 0 };\ndocument.querySelector('button')!.onclick = () => console.error('empty cart', cart.total);\n";
+  const served =
+    "const cart = { total: 0 };\ndocument.querySelector('button').onclick = () => console.error('empty cart', cart.total);\n";
+  const map = { version: 3, sources: ["cart.ts"], names: [], mappings: "AAIA;AACA" };
+  const inline = `//# sourceMappingURL=data:application/json;base64,${Buffer.from(JSON.stringify(map)).toString("base64")}\n`;
+  await using site = serveSite({
+    "/": html("Cart page", '<button>Buy</button><script type="module" src="/src/cart.ts"></script>'),
+    "/src/cart.ts": script(served + inline),
+  });
+  await using machine = await desktop();
+  const editor = await machine.openNeovim("shop", { "src/cart.ts": original });
+  await using page = await openPage(site.url("/"));
+  await using tui = await startTui("Cart page");
+  await tui.see("[attached] Cart page");
+  await page.click("button");
+  await tui.selected("empty cart");
+
+  await tui.type("gd");
+
+  expect(await editor.shows("cart.ts:6")).toBe("cart.ts:6");
+}, 20_000);
