@@ -226,7 +226,7 @@ Panel commands are available when that panel is selected:
 | Elements (`Space e`) | `:class add\|remove\|toggle name...`, `:inspect selector`, `:focus`, `:scroll`, `:force hover` / `:force reset`, `:edit`. `:box`, `:computed [property]`, `:listeners`, `:accessibility` and `:changes` send details to Logs. |
 | Styles (Tab in Elements) | Typing a declaration previews it on the page; `Esc` puts it back. The selected element's box model is drawn below the rules. `gd` on a rule opens its stylesheet in Neovim. `Ctrl-a`/`Ctrl-x` adjust a numeric value. `u`/`Ctrl-r` undo/redo while inspecting the same element. |
 | Application (`Space a`) | `:set value` replaces the selected local/session storage key, cookie or IndexedDB record (JSON). `:add {json}` stores a record in the selected object store. Cookie values show as `••••••` until `:reveal`; `y` always copies the real value. |
-| Performance (`Space m`) | Live metrics and 30-sample charts. `:watch document.title` adds a live expression; `:unwatch [expression]` removes one or all. Sampling runs while visible. |
+| Performance (`Space m`) | Web Vitals (LCP, INP, CLS, FCP, TTFB) rated like web.dev, live metrics and 30-sample charts. `:profile` starts and stops a CPU profile and lists functions by self time. `:coverage` reloads, records, and on the second run lists unused bytes per script and stylesheet. `:watch document.title` adds a live expression; `:unwatch [expression]` removes one or all. Sampling runs while visible. |
 
 ### Neovim bridge
 

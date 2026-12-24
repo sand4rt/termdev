@@ -1,5 +1,6 @@
 import { createEffect, onCleanup } from "solid-js";
 import { definePlugin, type TargetSession } from "./plugins/api.ts";
+import { coverageLine, topFunctions, unusedBytes, vitals } from "./performance.ts";
 
 const metrics = [
   "JSHeapUsedSize",
@@ -21,6 +22,12 @@ export const monitor = definePlugin({
     const series = new Map<string, number[]>();
     let session: TargetSession | undefined;
     let running = false;
+    let profiling = false;
+    let covering: { sheets: Map<string, string>; dispose: () => void } | undefined;
+    const page = () => {
+      if (!session) throw Error("Attach to a tab first");
+      return session;
+    };
     const panel = host.panels.tree({
       id: "main",
       title: "Performance",
@@ -35,6 +42,70 @@ export const monitor = definePlugin({
           if (expr) watches.delete(expr);
           else watches.clear();
         },
+        profile: async () => {
+          const { client } = page();
+          if (!profiling) {
+            await client.Profiler.enable();
+            await client.Profiler.start();
+            profiling = true;
+            return host.status.set("Profiling… run :profile again to stop");
+          }
+          profiling = false;
+          host.status.set(null);
+          const { profile } = await client.Profiler.stop();
+          await host.dialogs.open({ title: "CPU profile", lines: topFunctions(profile) });
+        },
+        coverage: async () => {
+          const target = page();
+          const { client } = target;
+          if (!covering) {
+            // Stylesheet URLs arrive as styleSheetAdded; re-enabling CSS replays them for loaded sheets.
+            const sheets = new Map<string, string>();
+            const listener = target.on("CSS.styleSheetAdded", ({ header }) => {
+              if (header.sourceURL) sheets.set(header.styleSheetId, header.sourceURL);
+            });
+            await client.CSS.disable();
+            await client.CSS.enable();
+            await client.Profiler.enable();
+            await client.Profiler.startPreciseCoverage({ callCount: true, detailed: true });
+            await client.CSS.startRuleUsageTracking();
+            const removed = target.on("CSS.styleSheetRemoved", ({ styleSheetId }) => sheets.delete(styleSheetId));
+            covering = { sheets, dispose: () => (listener.dispose(), removed.dispose()) };
+            // Like Chrome: reload so code that ran at startup is measured too.
+            await target.reload();
+            return host.status.set("Recording coverage since reload… run :coverage again to stop");
+          }
+          const { sheets, dispose } = covering;
+          covering = undefined;
+          host.status.set(null);
+          dispose();
+          const [{ result }, { ruleUsage }] = await Promise.all([
+            client.Profiler.takePreciseCoverage(),
+            client.CSS.stopRuleUsageTracking(),
+          ]);
+          await client.Profiler.stopPreciseCoverage();
+          const scripts = result
+            .filter((script) => /^https?:/.test(script.url))
+            .map((script) => ({ url: script.url, ...unusedBytes(script) }));
+          const styles = await Promise.all(
+            [...sheets].map(async ([styleSheetId, url]) => {
+              const text = await client.CSS.getStyleSheetText({ styleSheetId }).then(
+                (r) => r.text,
+                () => null,
+              );
+              if (text == null) return null;
+              const used = ruleUsage
+                .filter((rule) => rule.styleSheetId === styleSheetId && rule.used)
+                .reduce((n, rule) => n + rule.endOffset - rule.startOffset, 0);
+              return { url, size: text.length, unused: Math.max(0, text.length - used) };
+            }),
+          );
+          const rows = [...scripts, ...styles.filter((s) => s !== null)].sort((a, b) => b.unused - a.unused);
+          await host.dialogs.open({
+            title: "Coverage since :coverage",
+            lines: rows.length ? rows.map((r) => coverageLine(r.url, r.size, r.unused)) : ["(no scripts or stylesheets)"],
+          });
+        },
       },
     });
     async function update() {
@@ -43,7 +114,7 @@ export const monitor = definePlugin({
       running = true;
       try {
         const { metrics: sample } = await target.client.Performance.getMetrics();
-        const rows = sample
+        const rows = [...(await vitals(target).catch(() => [])), ...sample
           .filter((m) => metrics.includes(m.name))
           .map(({ name, value }) => {
             const values = series.get(name) ?? [];
@@ -60,7 +131,7 @@ export const monitor = definePlugin({
                   ? `${value.toFixed(2)} s`
                   : String(value);
             return { id: name, label: `${name.padEnd(20)} ${formatted.padStart(12)}  ${spark}` };
-          });
+          })];
         for (const expression of watches) {
           if (target.signal.aborted || !panel.visible()) return;
           const { result, exceptionDetails } = await target.client.Runtime.evaluate({
@@ -86,6 +157,10 @@ export const monitor = definePlugin({
         "abort",
         () => {
           session = undefined;
+          profiling = false;
+          covering?.dispose();
+          covering = undefined;
+          host.status.set(null);
           series.clear();
           watches.clear();
           panel.clear();

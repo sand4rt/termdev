@@ -91846,6 +91846,68 @@ async function locate(root, url, frame, served, text) {
 
 // src/monitor.ts
 init_server();
+
+// src/performance.ts
+var rate = (value2, good, poor) => value2 <= good ? "good" : value2 <= poor ? "needs improvement" : "poor";
+var VITALS = `(() => {
+  if (!window.__webdevtoolsVitals) {
+    const v = (window.__webdevtoolsVitals = { cls: 0, inp: null, lcp: null, fcp: null });
+    const observe = (type, fn, options = {}) => {
+      try {
+        new PerformanceObserver((list) => list.getEntries().forEach(fn)).observe({ type, buffered: true, ...options });
+      } catch {}
+    };
+    observe("largest-contentful-paint", (e) => (v.lcp = e.startTime));
+    observe("paint", (e) => e.name === "first-contentful-paint" && (v.fcp = e.startTime));
+    observe("layout-shift", (e) => !e.hadRecentInput && (v.cls += e.value));
+    observe("event", (e) => e.interactionId && (v.inp = Math.max(v.inp ?? 0, e.duration)), { durationThreshold: 16 });
+  }
+  const nav = performance.getEntriesByType("navigation")[0];
+  return { ...window.__webdevtoolsVitals, ttfb: nav ? nav.responseStart : null };
+})()`;
+async function vitals(target) {
+  const { result } = await target.client.Runtime.evaluate({ expression: VITALS, returnByValue: true });
+  const v = result.value;
+  const ms = (name, value2, good, poor, waiting = "(waiting)") => value2 == null ? `${name.padEnd(6)} ${waiting}` : `${name.padEnd(6)} ${`${Math.round(value2)} ms`.padStart(9)}  ${rate(value2, good, poor)}`;
+  return [
+    ms("LCP", v.lcp, 2500, 4000),
+    ms("INP", v.inp, 200, 500, "(no interaction yet)"),
+    `${"CLS".padEnd(6)} ${v.cls.toFixed(3).padStart(9)}  ${rate(v.cls, 0.1, 0.25)}`,
+    ms("FCP", v.fcp, 1800, 3000),
+    ms("TTFB", v.ttfb, 800, 1800)
+  ].map((label) => ({ id: `vital:${label.slice(0, 4)}`, label }));
+}
+function topFunctions(profile, limit = 20) {
+  const byId = new Map(profile.nodes.map((n) => [n.id, n]));
+  const self2 = new Map;
+  const samples = profile.samples ?? [], deltas = profile.timeDeltas ?? [];
+  samples.forEach((id, i) => {
+    const frame = byId.get(id)?.callFrame;
+    if (!frame || /^\((idle|program|root|garbage collector)\)$/.test(frame.functionName))
+      return;
+    const file = frame.url ? `${frame.url.split("/").pop()}:${frame.lineNumber + 1}` : "native";
+    const key = `${frame.functionName || "(anonymous)"}  ${file}`;
+    self2.set(key, (self2.get(key) ?? 0) + (deltas[i + 1] ?? deltas[i] ?? 0) / 1000);
+  });
+  const rows = [...self2].sort((a, b) => b[1] - a[1]).slice(0, limit);
+  return rows.length ? ["self time  function", ...rows.map(([key, time]) => `${`${time.toFixed(1)} ms`.padStart(9)}  ${key}`)] : ["(no JavaScript ran while profiling)"];
+}
+function unusedBytes(script) {
+  const ranges = script.functions.flatMap((f) => f.ranges).sort((a, b) => a.startOffset - b.startOffset || b.endOffset - a.endOffset);
+  const size = Math.max(0, ...ranges.map((r) => r.endOffset));
+  const used = new Uint8Array(size);
+  for (const r of ranges)
+    used.fill(r.count > 0 ? 1 : 0, r.startOffset, r.endOffset);
+  return { size, unused: used.reduce((n, u) => n + (u ? 0 : 1), 0) };
+}
+function coverageLine(url, size, unused) {
+  const pct = size ? Math.round(100 * unused / size) : 0;
+  const kb = (n) => n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n} B`;
+  const path = /^https?:/.test(url) ? new URL(url).pathname + new URL(url).search : url;
+  return `${`${pct}% unused`.padStart(11)}  ${kb(unused).padStart(9)} of ${kb(size).padEnd(9)}  ${path}`;
+}
+
+// src/monitor.ts
 var metrics = [
   "JSHeapUsedSize",
   "Nodes",
@@ -91865,6 +91927,13 @@ var monitor = definePlugin({
     const series = new Map;
     let session;
     let running = false;
+    let profiling = false;
+    let covering;
+    const page = () => {
+      if (!session)
+        throw Error("Attach to a tab first");
+      return session;
+    };
     const panel = host.panels.tree({
       id: "main",
       title: "Performance",
@@ -91881,6 +91950,61 @@ var monitor = definePlugin({
             watches.delete(expr);
           else
             watches.clear();
+        },
+        profile: async () => {
+          const { client } = page();
+          if (!profiling) {
+            await client.Profiler.enable();
+            await client.Profiler.start();
+            profiling = true;
+            return host.status.set("Profiling\u2026 run :profile again to stop");
+          }
+          profiling = false;
+          host.status.set(null);
+          const { profile } = await client.Profiler.stop();
+          await host.dialogs.open({ title: "CPU profile", lines: topFunctions(profile) });
+        },
+        coverage: async () => {
+          const target = page();
+          const { client } = target;
+          if (!covering) {
+            const sheets = new Map;
+            const listener = target.on("CSS.styleSheetAdded", ({ header }) => {
+              if (header.sourceURL)
+                sheets.set(header.styleSheetId, header.sourceURL);
+            });
+            await client.CSS.disable();
+            await client.CSS.enable();
+            await client.Profiler.enable();
+            await client.Profiler.startPreciseCoverage({ callCount: true, detailed: true });
+            await client.CSS.startRuleUsageTracking();
+            const removed = target.on("CSS.styleSheetRemoved", ({ styleSheetId }) => sheets.delete(styleSheetId));
+            covering = { sheets, dispose: () => (listener.dispose(), removed.dispose()) };
+            await target.reload();
+            return host.status.set("Recording coverage since reload\u2026 run :coverage again to stop");
+          }
+          const { sheets, dispose } = covering;
+          covering = undefined;
+          host.status.set(null);
+          dispose();
+          const [{ result }, { ruleUsage }] = await Promise.all([
+            client.Profiler.takePreciseCoverage(),
+            client.CSS.stopRuleUsageTracking()
+          ]);
+          await client.Profiler.stopPreciseCoverage();
+          const scripts = result.filter((script) => /^https?:/.test(script.url)).map((script) => ({ url: script.url, ...unusedBytes(script) }));
+          const styles = await Promise.all([...sheets].map(async ([styleSheetId, url]) => {
+            const text = await client.CSS.getStyleSheetText({ styleSheetId }).then((r) => r.text, () => null);
+            if (text == null)
+              return null;
+            const used = ruleUsage.filter((rule) => rule.styleSheetId === styleSheetId && rule.used).reduce((n, rule) => n + rule.endOffset - rule.startOffset, 0);
+            return { url, size: text.length, unused: Math.max(0, text.length - used) };
+          }));
+          const rows = [...scripts, ...styles.filter((s) => s !== null)].sort((a, b) => b.unused - a.unused);
+          await host.dialogs.open({
+            title: "Coverage since :coverage",
+            lines: rows.length ? rows.map((r) => coverageLine(r.url, r.size, r.unused)) : ["(no scripts or stylesheets)"]
+          });
         }
       }
     });
@@ -91891,7 +92015,7 @@ var monitor = definePlugin({
       running = true;
       try {
         const { metrics: sample } = await target.client.Performance.getMetrics();
-        const rows = sample.filter((m) => metrics.includes(m.name)).map(({ name, value: value2 }) => {
+        const rows = [...await vitals(target).catch(() => []), ...sample.filter((m) => metrics.includes(m.name)).map(({ name, value: value2 }) => {
           const values = series.get(name) ?? [];
           values.push(value2);
           if (values.length > 30)
@@ -91901,7 +92025,7 @@ var monitor = definePlugin({
           const spark = values.map((n) => "\u2581\u2582\u2583\u2584\u2585\u2586\u2587\u2588"[Math.round(7 * (n - min) / (span || 1))]).join("");
           const formatted = name === "JSHeapUsedSize" ? `${(value2 / 1048576).toFixed(1)} MiB` : name.endsWith("Duration") ? `${value2.toFixed(2)} s` : String(value2);
           return { id: name, label: `${name.padEnd(20)} ${formatted.padStart(12)}  ${spark}` };
-        });
+        })];
         for (const expression of watches) {
           if (target.signal.aborted || !panel.visible())
             return;
@@ -91926,6 +92050,10 @@ var monitor = definePlugin({
     host.onTarget(async (target) => {
       target.signal.addEventListener("abort", () => {
         session = undefined;
+        profiling = false;
+        covering?.dispose();
+        covering = undefined;
+        host.status.set(null);
         series.clear();
         watches.clear();
         panel.clear();
@@ -98778,4 +98906,4 @@ async function run(argv) {
 var argv = typeof Bun !== "undefined" ? Bun.argv : process.argv;
 await run(argv.slice(2));
 
-//# debugId=DA8A3C8A765E19D964756E2164756E21
+//# debugId=55A602558AFB1D2964756E2164756E21
