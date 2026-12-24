@@ -120,7 +120,7 @@ export function App(props: AppProps) {
 
   const copy = (text: string, what?: string) => {
     void copyToClipboard(text).then((ok) => {
-      setStatus(ok ? (what ? `copied ${what}` : "copied") : "copy failed (no clipboard tool)");
+      notify(ok ? (what ? `copied ${what}` : "copied") : "copy failed (no clipboard tool)");
     });
   };
 
@@ -138,11 +138,16 @@ export function App(props: AppProps) {
       wb.guard(plugin.id, "activate", () => plugin.activate(wb.createHost(plugin.id)), undefined),
     );
 
+  /** Plugin messages go to the visible status line, and to the Targets status as before. */
+  const notify = (text: string) => {
+    setStatus(text);
+    report(text);
+  };
   const builtins: Plugin[] = [
-    createConsolePlugin({ logs, page: visibleLines, setStatus }),
-    createNetworkPlugin({ page: visibleLines, webSockets: opts.network, setStatus }),
-    createElementsPlugin({ page: visibleLines, setStatus, inspect: opts.inspect }),
-    createApplicationPlugin({ page: visibleLines, setStatus }),
+    createConsolePlugin({ logs, page: visibleLines, setStatus: notify }),
+    createNetworkPlugin({ page: visibleLines, webSockets: opts.network, setStatus: notify }),
+    createElementsPlugin({ page: visibleLines, setStatus: notify, inspect: opts.inspect }),
+    createApplicationPlugin({ page: visibleLines, setStatus: notify }),
     monitor,
   ];
   for (const p of builtins) activate(p);

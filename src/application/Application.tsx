@@ -96,7 +96,7 @@ export function handleApplicationKey(key: KeyEvent, input: string, ctx: Applicat
         ctx.setStatus("nothing to delete here");
         return true;
       }
-      const label = node.label;
+      const label = node.label.split(" = ")[0];
       void node
         .remove()
         .then(() => {

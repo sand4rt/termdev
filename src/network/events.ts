@@ -5,6 +5,7 @@ export type NetworkCallbacks = {
   onRequest: (rid: string, patch: Partial<NetRecord>) => void;
   onUpdate: (rid: string, patch: Partial<NetRecord>) => void;
   onTextLog: (text: string) => void;
+  onFrame: (rid: string, frame: { sent: boolean; data: string }) => void;
 };
 
 export function wireNetwork(client: Client, cb: NetworkCallbacks, opts: { webSockets: boolean }): void {
@@ -64,6 +65,26 @@ export function wireNetwork(client: Client, cb: NetworkCallbacks, opts: { webSoc
       canceled: Boolean(p?.canceled),
     });
   });
+
+  Network?.webSocketCreated?.((p: any) => {
+    const rid = String(p?.requestId ?? "");
+    if (rid) cb.onRequest(rid, { url: String(p?.url ?? ""), type: "WebSocket", method: "GET", wallTime: Date.now() / 1000 });
+  });
+  Network?.webSocketHandshakeResponseReceived?.((p: any) => {
+    const rid = String(p?.requestId ?? "");
+    if (!rid) return;
+    cb.onUpdate(rid, {
+      status: typeof p?.response?.status === "number" ? p.response.status : undefined,
+      statusText: p?.response?.statusText,
+      requestHeaders: p?.response?.requestHeaders,
+      responseHeaders: p?.response?.headers,
+    });
+  });
+  for (const [event, sent] of [["webSocketFrameSent", true], ["webSocketFrameReceived", false]] as const)
+    Network?.[event]?.((p: any) => {
+      const rid = String(p?.requestId ?? "");
+      if (rid) cb.onFrame(rid, { sent, data: String(p?.response?.payloadData ?? "") });
+    });
 
   if (opts.webSockets) {
     Network?.webSocketFrameSent?.((p: any) => {

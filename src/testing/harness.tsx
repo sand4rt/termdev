@@ -82,10 +82,13 @@ export async function closeBrowser() {
 // Fixtures: create them with `await using` so they are torn down when the test ends.
 
 /** Fixture: local pages for the browser to load. */
-export function serveSite(routes: Record<string, () => Response>) {
+/** Fixture: a local site. `echo` is a path that accepts WebSockets and answers every message with "echo: …". */
+export function serveSite(routes: Record<string, () => Response>, { echo }: { echo?: string } = {}) {
   const server = Bun.serve({
     port: 0,
-    fetch(req) {
+    websocket: { message: (ws, message) => void ws.send(`echo: ${message}`) },
+    fetch(req, server) {
+      if (echo && new URL(req.url).pathname === echo && server.upgrade(req)) return;
       const route = routes[new URL(req.url).pathname];
       return route ? route() : new Response("not found", { status: 404 });
     },

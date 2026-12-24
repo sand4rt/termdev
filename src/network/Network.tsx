@@ -1,7 +1,7 @@
 import type { KeyEvent } from "@opentui/core";
 import { findNodeById, serializeNodeDeep, clamp } from "../tree.ts";
-import { Rows, classifyTextLine, handleSearchKey, movementTarget, treeToggles } from "../Rows.tsx";
-import { serializeBodyOnly } from "./body.ts";
+import { Rows, classifyTextLine, handleSearchKey, movementTarget } from "../Rows.tsx";
+import { serializeBodyOnly, tryPrettifyJson } from "./body.ts";
 import type { UseNetTreeResult } from "./requests.ts";
 
 type NetworkPanelProps = {
@@ -59,12 +59,14 @@ export function handleNetworkKey(key: KeyEvent, input: string, ctx: NetworkKeyCo
   }
 
   if (input === "h" || input === "l") {
-    if (!treeToggles(input, flat[index])) return true;
+    // Requests and bodies load their children on first expand, so any closed row may open.
+    if (input === "l" ? flat[index]?.expanded : !flat[index]?.expanded) return true;
     input = "z";
   }
 
   switch (input) {
     case "z":
+      net.setFollowNetTail(false);
       void net.toggleNetExpandSelected(ctx.getResponseBody);
       return true;
     case "Z":
@@ -74,6 +76,11 @@ export function handleNetworkKey(key: KeyEvent, input: string, ctx: NetworkKeyCo
       const nodeId = net.selectedNetNodeId() ?? flat[flat.length - 1]?.nodeId;
       const root = nodeId ? findNodeById(net.netTree(), nodeId) : undefined;
       if (!root) return true;
+      if (root.net?.role === "body") {
+        const record = net.getNetRecord(root.net.requestId);
+        const raw = root.net.which === "request" ? record?.postData : record?.responseBody?.body;
+        if (raw != null) return ctx.copy(tryPrettifyJson(raw).formatted), true;
+      }
       const lines = root.net?.role === "body" ? serializeBodyOnly(root) : serializeNodeDeep(root, 0);
       ctx.copy(lines.join("\n"));
       return true;

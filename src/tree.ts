@@ -15,7 +15,7 @@ export type LogNodeKind = "text" | "entry" | "arg" | "prop" | "meta";
 
 export type NetNodeInfo = {
   requestId: string;
-  role: "request" | "headers" | "response" | "body";
+  role: "request" | "headers" | "response" | "body" | "messages";
   which?: "request" | "response";
 };
 

@@ -222,7 +222,7 @@ Panel commands are available when that panel is selected:
 | Panel | Commands |
 | --- | --- |
 | Logs (`Space l`) | `:filter text`, `:clear`, `:quickfix`, `:scratch [expression]` |
-| Network (`Space n`) | `:waterfall`, `:url`, `:curl`, `:response`, `:resend`, `:filter method:post status:>=400 type:fetch domain:example.org duration>100 size>256` (milliseconds and bytes; empty filter resets) |
+| Network (`Space n`) | JSON bodies open as a tree. WebSockets list their messages under **Messages**. `:diff` (once to mark, once on another request) compares two requests. `:har export file.har` / `:har import file.har`. `:waterfall`, `:url`, `:curl`, `:response`, `:resend`, `:filter method:post status:>=400 type:fetch domain:example.org duration>100 size>256` (milliseconds and bytes; empty filter resets) |
 | Elements (`Space e`) | `:class add\|remove\|toggle name...`, `:inspect selector`, `:focus`, `:scroll`, `:force hover` / `:force reset`, `:edit`. `:box`, `:computed [property]`, `:listeners`, `:accessibility` and `:changes` send details to Logs. |
 | Styles (Tab in Elements) | Typing a declaration previews it on the page; `Esc` puts it back. The selected element's box model is drawn below the rules. `gd` on a rule opens its stylesheet in Neovim. `Ctrl-a`/`Ctrl-x` adjust a numeric value. `u`/`Ctrl-r` undo/redo while inspecting the same element. |
 | Application (`Space a`) | `:set value` updates a selected local/session storage key. |

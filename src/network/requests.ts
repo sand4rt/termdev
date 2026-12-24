@@ -1,6 +1,6 @@
 import { createSignal, createMemo, createEffect, on, type Accessor, type Setter } from "solid-js";
 import type { LogNode, FlatLogLine } from "../tree.ts";
-import { formatResponseBody, matchesRequest, duration, type NetRecord } from "./body.ts";
+import { formatResponseBody, jsonTree, matchesRequest, duration, type NetRecord } from "./body.ts";
 import { formatTime } from "../format.ts";
 import { clamp, flattenLogTree, updateNodeById, findNodeById } from "../tree.ts";
 import { NET_MAX_ITEMS, HEADER_LIMIT, BODY_LINE_LIMIT } from "../theme.ts";
@@ -29,6 +29,8 @@ export type UseNetTreeResult = {
   ) => Promise<void>;
   collapseNetSelectedRegion: () => void;
   getNetRecord: (rid: string) => NetRecord | undefined;
+  /** Every request still in the list, oldest first. */
+  records: () => NetRecord[];
 };
 
 export function useNetTree(visibleLogLines: Accessor<number>): UseNetTreeResult {
@@ -247,10 +249,25 @@ export function useNetTree(visibleLogLines: Accessor<number>): UseNetTreeResult 
       });
     }
 
-    return [...meta, reqHeadersNode, ...reqMeta, responseNode];
+    const messages: LogNode[] =
+      r?.type === "WebSocket"
+        ? [
+            {
+              id: `net:${rid}:messages`,
+              kind: "entry" as const,
+              label: "Messages",
+              expanded: false,
+              children: [{ id: newNodeId(), kind: "meta" as const, text: "(press z to show)" }],
+              net: { requestId: rid, role: "messages" },
+            },
+          ]
+        : [];
+    return [...meta, reqHeadersNode, ...reqMeta, responseNode, ...messages];
   };
 
   const buildBodyChildren = (body: string, base64Encoded: boolean): LogNode[] => {
+    const tree = base64Encoded ? null : jsonTree(body, newNodeId);
+    if (tree) return [{ id: newNodeId(), kind: "meta" as const, text: "(json)" }, ...tree];
     const { lines, typeHint } = formatResponseBody(body, base64Encoded);
     const children: LogNode[] = [
       { id: newNodeId(), kind: "meta" as const, text: typeHint },
@@ -355,6 +372,19 @@ export function useNetTree(visibleLogLines: Accessor<number>): UseNetTreeResult 
       return;
     }
 
+    if (node.net?.role === "messages") {
+      setNodeExpanded(nodeId, nextExpanded);
+      if (!nextExpanded) return;
+      const frames = netById.get(node.net.requestId)?.frames ?? [];
+      setNodeChildren(
+        nodeId,
+        frames.length
+          ? frames.slice(-BODY_LINE_LIMIT).map((f) => textNode(`${f.sent ? "↑" : "↓"} ${f.data}`))
+          : [{ id: newNodeId(), kind: "meta" as const, text: "(no messages yet)" }],
+      );
+      return;
+    }
+
     if (node.net?.role === "body" && node.net?.which === "request") {
       setNodeExpanded(nodeId, nextExpanded);
       if (!nextExpanded) return;
@@ -451,5 +481,6 @@ export function useNetTree(visibleLogLines: Accessor<number>): UseNetTreeResult 
     toggleNetExpandSelected,
     collapseNetSelectedRegion,
     getNetRecord,
+    records: () => netTree().flatMap((n) => (n.net ? [netById.get(n.net.requestId)!].filter(Boolean) : [])),
   };
 }

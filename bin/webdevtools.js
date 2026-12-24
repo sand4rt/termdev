@@ -93095,6 +93095,120 @@ function formatResponseBody(body, base64Encoded) {
   const typeHint = isJson ? "(json, formatted)" : "(text)";
   return { lines, typeHint };
 }
+var JSON_NODE_LIMIT = 5000;
+function jsonTree(body, newId) {
+  const trimmed = body.trim();
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("["))
+    return null;
+  let value2;
+  try {
+    value2 = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+  let budget = JSON_NODE_LIMIT;
+  const children = (v) => Object.entries(v).flatMap(([key, child]) => budget-- > 0 ? [node(key, child)] : []);
+  const node = (key, v) => {
+    if (v && typeof v === "object") {
+      const count = Object.keys(v).length;
+      const summary = Array.isArray(v) ? `[\u2026] ${count} ${count === 1 ? "item" : "items"}` : `{\u2026} ${count} ${count === 1 ? "key" : "keys"}`;
+      return { id: newId(), kind: "entry", label: `${key}: ${summary}`, expanded: false, children: children(v) };
+    }
+    return { id: newId(), kind: "text", text: `${key}: ${JSON.stringify(v)}` };
+  };
+  return value2 && typeof value2 === "object" ? children(value2) : null;
+}
+function lineDiff(a, b) {
+  const n = a.length, m = b.length;
+  const lcs = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  for (let i = n - 1;i >= 0; i--)
+    for (let j = m - 1;j >= 0; j--)
+      lcs[i][j] = a[i] === b[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
+  const out = [];
+  let i = 0, j = 0;
+  while (i < n || j < m) {
+    if (i < n && j < m && a[i] === b[j])
+      i++, j++;
+    else if (j >= m || i < n && lcs[i + 1][j] >= lcs[i][j + 1])
+      out.push(`- ${a[i++]}`);
+    else
+      out.push(`+ ${b[j++]}`);
+  }
+  return out;
+}
+function requestLines(r, body) {
+  const headers = (h, which) => Object.entries(h ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${which} ${k.toLowerCase()}: ${v}`);
+  return [
+    `${r.method ?? ""} ${r.url ?? ""}`,
+    `status ${r.status ?? r.errorText ?? "pending"}`,
+    ...headers(r.requestHeaders, "request"),
+    ...r.postData != null ? splitLines(tryPrettifyJson(r.postData).formatted).map((l) => `request body ${l}`) : [],
+    ...headers(r.responseHeaders, "response"),
+    ...body != null ? splitLines(tryPrettifyJson(body).formatted) : []
+  ];
+}
+var harHeaders = (h) => Object.entries(h ?? {}).map(([name, value2]) => ({ name, value: value2 }));
+function toHar(records) {
+  return {
+    log: {
+      version: "1.2",
+      creator: { name: "webdevtools", version: "0.0.1" },
+      pages: [],
+      entries: records.map(({ record: r, body }) => ({
+        startedDateTime: new Date((r.wallTime ?? Date.now() / 1000) * 1000).toISOString(),
+        time: duration(r) ?? 0,
+        request: {
+          method: r.method ?? "GET",
+          url: r.url ?? "",
+          httpVersion: r.protocol ?? "",
+          headers: harHeaders(r.requestHeaders),
+          queryString: [...new URL(r.url ?? "", "http://localhost").searchParams].map(([name, value2]) => ({ name, value: value2 })),
+          cookies: [],
+          headersSize: -1,
+          bodySize: r.postData?.length ?? 0,
+          ...r.postData != null ? { postData: { mimeType: r.requestHeaders?.["Content-Type"] ?? "", text: r.postData } } : {}
+        },
+        response: {
+          status: r.status ?? 0,
+          statusText: r.statusText ?? r.errorText ?? "",
+          httpVersion: r.protocol ?? "",
+          headers: harHeaders(r.responseHeaders),
+          cookies: [],
+          content: {
+            size: body?.body.length ?? 0,
+            mimeType: r.mimeType ?? "",
+            ...body ? { text: body.body, ...body.base64Encoded ? { encoding: "base64" } : {} } : {}
+          },
+          redirectURL: "",
+          headersSize: -1,
+          bodySize: r.encodedDataLength ?? -1
+        },
+        cache: {},
+        timings: { send: 0, wait: duration(r) ?? 0, receive: 0 }
+      }))
+    }
+  };
+}
+function fromHar(har) {
+  const headers = (list = []) => Object.fromEntries(list.map((h) => [h.name, h.value]));
+  return (har.log?.entries ?? []).map((e) => {
+    const start = Date.parse(e.startedDateTime) / 1000;
+    return {
+      wallTime: start,
+      startTimestamp: start,
+      endTimestamp: start + (e.time || 0) / 1000,
+      method: e.request.method,
+      url: e.request.url,
+      requestHeaders: headers(e.request.headers),
+      postData: e.request.postData?.text,
+      status: e.response.status,
+      statusText: e.response.statusText,
+      mimeType: e.response.content.mimeType,
+      responseHeaders: headers(e.response.headers),
+      ...e.response.content.text != null ? { responseBody: { body: e.response.content.text, base64Encoded: e.response.content.encoding === "base64" } } : {}
+    };
+  });
+}
 
 // src/network/Network.tsx
 function NetworkPanel(props) {
@@ -93144,12 +93258,13 @@ function handleNetworkKey(key, input, ctx) {
     return true;
   }
   if (input === "h" || input === "l") {
-    if (!treeToggles(input, flat[index]))
+    if (input === "l" ? flat[index]?.expanded : !flat[index]?.expanded)
       return true;
     input = "z";
   }
   switch (input) {
     case "z":
+      net.setFollowNetTail(false);
       net.toggleNetExpandSelected(ctx.getResponseBody);
       return true;
     case "Z":
@@ -93160,6 +93275,12 @@ function handleNetworkKey(key, input, ctx) {
       const root = nodeId ? findNodeById(net.netTree(), nodeId) : undefined;
       if (!root)
         return true;
+      if (root.net?.role === "body") {
+        const record = net.getNetRecord(root.net.requestId);
+        const raw = root.net.which === "request" ? record?.postData : record?.responseBody?.body;
+        if (raw != null)
+          return ctx.copy(tryPrettifyJson(raw).formatted), true;
+      }
       const lines = root.net?.role === "body" ? serializeBodyOnly(root) : serializeNodeDeep(root, 0);
       ctx.copy(lines.join(`
 `));
@@ -93384,9 +93505,22 @@ function useNetTree(visibleLogLines) {
         net: { requestId: rid, role: "body", which: "request" }
       });
     }
-    return [...meta, reqHeadersNode, ...reqMeta, responseNode];
+    const messages = r?.type === "WebSocket" ? [
+      {
+        id: `net:${rid}:messages`,
+        kind: "entry",
+        label: "Messages",
+        expanded: false,
+        children: [{ id: newNodeId(), kind: "meta", text: "(press z to show)" }],
+        net: { requestId: rid, role: "messages" }
+      }
+    ] : [];
+    return [...meta, reqHeadersNode, ...reqMeta, responseNode, ...messages];
   };
   const buildBodyChildren = (body, base64Encoded) => {
+    const tree = base64Encoded ? null : jsonTree(body, newNodeId);
+    if (tree)
+      return [{ id: newNodeId(), kind: "meta", text: "(json)" }, ...tree];
     const { lines, typeHint } = formatResponseBody(body, base64Encoded);
     const children = [
       { id: newNodeId(), kind: "meta", text: typeHint },
@@ -93473,6 +93607,14 @@ function useNetTree(visibleLogLines) {
         const children = already ? n.children : buildNetChildren(rid);
         return { ...n, expanded: nextExpanded, children };
       }));
+      return;
+    }
+    if (node.net?.role === "messages") {
+      setNodeExpanded(nodeId, nextExpanded);
+      if (!nextExpanded)
+        return;
+      const frames = netById.get(node.net.requestId)?.frames ?? [];
+      setNodeChildren(nodeId, frames.length ? frames.slice(-BODY_LINE_LIMIT).map((f) => textNode(`${f.sent ? "\u2191" : "\u2193"} ${f.data}`)) : [{ id: newNodeId(), kind: "meta", text: "(no messages yet)" }]);
       return;
     }
     if (node.net?.role === "body" && node.net?.which === "request") {
@@ -93564,7 +93706,8 @@ function useNetTree(visibleLogLines) {
     updateNetNodeLabel,
     toggleNetExpandSelected,
     collapseNetSelectedRegion,
-    getNetRecord
+    getNetRecord,
+    records: () => netTree().flatMap((n) => n.net ? [netById.get(n.net.requestId)].filter(Boolean) : [])
   };
 }
 
@@ -93626,6 +93769,28 @@ function wireNetwork(client, cb, opts) {
       canceled: Boolean(p?.canceled)
     });
   });
+  Network?.webSocketCreated?.((p) => {
+    const rid = String(p?.requestId ?? "");
+    if (rid)
+      cb.onRequest(rid, { url: String(p?.url ?? ""), type: "WebSocket", method: "GET", wallTime: Date.now() / 1000 });
+  });
+  Network?.webSocketHandshakeResponseReceived?.((p) => {
+    const rid = String(p?.requestId ?? "");
+    if (!rid)
+      return;
+    cb.onUpdate(rid, {
+      status: typeof p?.response?.status === "number" ? p.response.status : undefined,
+      statusText: p?.response?.statusText,
+      requestHeaders: p?.response?.requestHeaders,
+      responseHeaders: p?.response?.headers
+    });
+  });
+  for (const [event, sent] of [["webSocketFrameSent", true], ["webSocketFrameReceived", false]])
+    Network?.[event]?.((p) => {
+      const rid = String(p?.requestId ?? "");
+      if (rid)
+        cb.onFrame(rid, { sent, data: String(p?.response?.payloadData ?? "") });
+    });
   if (opts.webSockets) {
     Network?.webSocketFrameSent?.((p) => {
       const payload = String(p?.response?.payloadData ?? "");
@@ -93659,6 +93824,20 @@ function createNetworkPlugin(deps) {
     activate(host) {
       const net = useNetTree(deps.page);
       let documentSignal;
+      let marked;
+      const body = async (r) => {
+        if (r.responseBody || r.type === "WebSocket")
+          return r.responseBody;
+        try {
+          const responseBody = await getResponseBody(client, r.requestId);
+          net.upsertNet(r.requestId, {
+            responseBody
+          });
+          return responseBody;
+        } catch {
+          return;
+        }
+      };
       function selected() {
         const root = selectedRoot(net.flatNet(), net.selectedNetIndex(), net.netTree());
         const request = net.getNetRecord(root?.net?.requestId ?? "");
@@ -93682,6 +93861,43 @@ function createNetworkPlugin(deps) {
           }
         })),
         commands: {
+          diff: async () => {
+            const request = selected();
+            if (!marked || marked === request.requestId || !net.getNetRecord(marked)) {
+              marked = request.requestId;
+              return deps.setStatus(`Marked ${request.url} for :diff; select another request and run :diff again`);
+            }
+            const before = net.getNetRecord(marked);
+            marked = undefined;
+            const [a, b] = await Promise.all([before, request].map(async (r) => requestLines(r, (await body(r))?.body)));
+            const changes = lineDiff(a, b);
+            await host.dialogs.open({
+              title: `${before.url}  \u2192  ${request.url}`,
+              lines: changes.length ? changes : ["(identical)"]
+            });
+          },
+          har: async (arg) => {
+            const [action, ...rest] = arg.trim().split(/\s+/);
+            const file = rest.join(" ");
+            if (!file || action !== "export" && action !== "import")
+              throw Error("Use har export|import file.har");
+            if (action === "export") {
+              const records = await Promise.all(net.records().filter((r) => r.url).map(async (record) => ({
+                record,
+                body: await body(record)
+              })));
+              await Bun.write(file, JSON.stringify(toHar(records), null, 2));
+              return deps.setStatus(`Saved ${records.length} requests to ${file}`);
+            }
+            const entries = fromHar(await Bun.file(file).json());
+            entries.forEach((entry, i) => {
+              const rid = `har:${Date.now()}:${i}`;
+              net.upsertNet(rid, entry);
+              net.ensureNetRequestNode(rid);
+              net.updateNetNodeLabel(rid);
+            });
+            deps.setStatus(`Imported ${entries.length} requests from ${file}`);
+          },
           resend: async () => {
             const req = selected(), signal = documentSignal, c = client;
             if (!signal || !c)
@@ -93793,7 +94009,15 @@ function createNetworkPlugin(deps) {
             net.ensureNetRequestNode(rid);
             net.updateNetNodeLabel(rid);
           },
-          onTextLog: (text) => live() && host.log(text)
+          onTextLog: (text) => live() && host.log(text),
+          onFrame: (rid, frame) => {
+            if (!live())
+              return;
+            const frames = net.getNetRecord(rid)?.frames ?? [];
+            net.upsertNet(rid, {
+              frames: [...frames.slice(-999), frame]
+            });
+          }
         }, {
           webSockets: deps.webSockets
         });
@@ -96624,7 +96848,7 @@ function handleApplicationKey(key, input, ctx) {
         ctx.setStatus("nothing to delete here");
         return true;
       }
-      const label = node.label;
+      const label = node.label.split(" = ")[0];
       node.remove().then(() => {
         ctx.setStatus(`deleted ${label}`);
         ctx.reload();
@@ -97387,7 +97611,7 @@ function App(props) {
   };
   const copy = (text, what) => {
     copyToClipboard(text).then((ok) => {
-      setStatus(ok ? what ? `copied ${what}` : "copied" : "copy failed (no clipboard tool)");
+      notify(ok ? what ? `copied ${what}` : "copied" : "copy failed (no clipboard tool)");
     });
   };
   const wb = createWorkbench({
@@ -97398,21 +97622,25 @@ function App(props) {
   const focus = wb.focus;
   const setFocus = wb.setFocus;
   const activate = (plugin) => runWithOwner(owner, () => wb.guard(plugin.id, "activate", () => plugin.activate(wb.createHost(plugin.id)), undefined));
+  const notify = (text) => {
+    setStatus(text);
+    report(text);
+  };
   const builtins = [createConsolePlugin({
     logs,
     page: visibleLines,
-    setStatus
+    setStatus: notify
   }), createNetworkPlugin({
     page: visibleLines,
     webSockets: opts.network,
-    setStatus
+    setStatus: notify
   }), createElementsPlugin({
     page: visibleLines,
-    setStatus,
+    setStatus: notify,
     inspect: opts.inspect
   }), createApplicationPlugin({
     page: visibleLines,
-    setStatus
+    setStatus: notify
   }), monitor];
   for (const p of builtins)
     activate(p);
@@ -98368,4 +98596,4 @@ async function run(argv) {
 var argv = typeof Bun !== "undefined" ? Bun.argv : process.argv;
 await run(argv.slice(2));
 
-//# debugId=1B50FA6AF1D217D664756E2164756E21
+//# debugId=ECF800E6D9336F4A64756E2164756E21

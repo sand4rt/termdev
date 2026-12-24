@@ -7,7 +7,7 @@ import { SearchInput } from "../Rows.tsx";
 import { NetworkPanel, handleNetworkKey } from "./Network.tsx";
 import { useNetTree } from "./requests.ts";
 import { getResponseBody, wireNetwork } from "./events.ts";
-import { curl } from "./body.ts";
+import { curl, fromHar, lineDiff, requestLines, toHar, type NetRecord } from "./body.ts";
 import { selectedRoot } from "../tree.ts";
 import { edit } from "../editor.ts";
 
@@ -22,6 +22,18 @@ export function createNetworkPlugin(deps: {
     activate(host) {
       const net = useNetTree(deps.page);
       let documentSignal: AbortSignal | undefined;
+      let marked: string | undefined;
+      /** The response body, cached on the record; undefined when the browser no longer has it. */
+      const body = async (r: NetRecord) => {
+        if (r.responseBody || r.type === "WebSocket") return r.responseBody;
+        try {
+          const responseBody = await getResponseBody(client, r.requestId);
+          net.upsertNet(r.requestId, { responseBody });
+          return responseBody;
+        } catch {
+          return undefined;
+        }
+      };
       function selected() {
         const root = selectedRoot(net.flatNet(), net.selectedNetIndex(), net.netTree());
         const request = net.getNetRecord(root?.net?.requestId ?? "");
@@ -45,6 +57,39 @@ export function createNetworkPlugin(deps: {
             },
           })),
         commands: {
+          diff: async () => {
+            const request = selected();
+            if (!marked || marked === request.requestId || !net.getNetRecord(marked)) {
+              marked = request.requestId;
+              return deps.setStatus(`Marked ${request.url} for :diff; select another request and run :diff again`);
+            }
+            const before = net.getNetRecord(marked)!;
+            marked = undefined;
+            const [a, b] = await Promise.all([before, request].map(async (r) => requestLines(r, (await body(r))?.body)));
+            const changes = lineDiff(a!, b!);
+            await host.dialogs.open({
+              title: `${before.url}  →  ${request.url}`,
+              lines: changes.length ? changes : ["(identical)"],
+            });
+          },
+          har: async (arg) => {
+            const [action, ...rest] = arg.trim().split(/\s+/);
+            const file = rest.join(" ");
+            if (!file || (action !== "export" && action !== "import")) throw Error("Use har export|import file.har");
+            if (action === "export") {
+              const records = await Promise.all(net.records().filter((r) => r.url).map(async (record) => ({ record, body: await body(record) })));
+              await Bun.write(file, JSON.stringify(toHar(records), null, 2));
+              return deps.setStatus(`Saved ${records.length} requests to ${file}`);
+            }
+            const entries = fromHar(await Bun.file(file).json());
+            entries.forEach((entry, i) => {
+              const rid = `har:${Date.now()}:${i}`;
+              net.upsertNet(rid, entry);
+              net.ensureNetRequestNode(rid);
+              net.updateNetNodeLabel(rid);
+            });
+            deps.setStatus(`Imported ${entries.length} requests from ${file}`);
+          },
           resend: async () => {
             const req = selected(),
               signal = documentSignal,
@@ -136,6 +181,11 @@ export function createNetworkPlugin(deps: {
               net.updateNetNodeLabel(rid);
             },
             onTextLog: (text) => live() && host.log(text),
+            onFrame: (rid, frame) => {
+              if (!live()) return;
+              const frames = net.getNetRecord(rid)?.frames ?? [];
+              net.upsertNet(rid, { frames: [...frames.slice(-999), frame] });
+            },
           },
           { webSockets: deps.webSockets },
         );
