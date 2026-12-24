@@ -10,6 +10,7 @@ test("adjust a margin, undo and redo it on the rendered page", async () => {
   await using page = await openPage(site.url("/"));
   await using tui = await startTui("Numeric CSS");
   await tui.see("[attached] Numeric CSS");
+  tui.press(" ");
   tui.press("e");
   await tui.highlight('class="card"');
   await tui.see("margin: 8px;");
@@ -37,6 +38,7 @@ test("shows and edits the styles of the selected element", async () => {
   await using tui = await startTui("Styles Page");
   await tui.see("[attached] Styles Page");
 
+  tui.press(" ");
   tui.press("e");
   await tui.see("Styles");
   await tui.highlight('class="card"');

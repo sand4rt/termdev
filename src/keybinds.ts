@@ -47,7 +47,7 @@ export function matchCombo(combo: KeyCombo, key: KeyEvent): boolean {
 
 export const DEFAULT_KEYBINDS = {
   leader: "space",
-  toggleSidebar: "<leader>e",
+  toggleSidebar: "<leader>t",
   cycleSidebar: "<leader>s",
   focusLeft: "ctrl+h",
   focusRight: "ctrl+l",

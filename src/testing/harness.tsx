@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { chmod, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RGBA } from "@opentui/core";
@@ -200,4 +200,29 @@ export function html(title: string, body = "") {
     new Response(`<!doctype html><title>${title}</title><body>${body}</body>`, {
       headers: { "content-type": "text/html" },
     });
+}
+
+/** Fixture: captures what webdevtools copies, without touching the developer's real clipboard. */
+export async function clipboard() {
+  const dir = await mkdtemp(join(tmpdir(), "webdevtools-copy-"));
+  const path = process.env.PATH;
+  const tool = join(dir, process.platform === "darwin" ? "pbcopy" : "wl-copy");
+  await Bun.write(tool, `#!/bin/sh\ncd "\${0%/*}" || exit 1\ncat > draft && mv draft clipboard\n`);
+  await chmod(tool, 0o700);
+  process.env.PATH = `${dir}:${path}`;
+  const file = join(dir, "clipboard");
+  return {
+    /** Waits for the next copy and returns it. */
+    async pasted() {
+      const deadline = Date.now() + 3000;
+      while (!(await Bun.file(file).exists()) && Date.now() < deadline) await Bun.sleep(10);
+      const text = await Bun.file(file).text();
+      await rm(file);
+      return text;
+    },
+    async [Symbol.asyncDispose]() {
+      process.env.PATH = path;
+      await rm(dir, { recursive: true, force: true });
+    },
+  };
 }

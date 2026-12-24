@@ -1,7 +1,7 @@
 import type { KeyEvent } from "@opentui/core";
 import { clamp } from "../tree.ts";
 import { COLORS } from "../theme.ts";
-import { Rows, movementTarget, type LineStyle } from "../Rows.tsx";
+import { Rows, movementTarget, type LineStyle, treeToggles } from "../Rows.tsx";
 import { GROUP_TITLES, type UseApplicationResult } from "./tree.ts";
 import { SECTION_TITLES } from "./sources.ts";
 
@@ -58,6 +58,11 @@ export function handleApplicationKey(key: KeyEvent, input: string, ctx: Applicat
   if (target != null) {
     if (flat.length) app.setSelectedAppNodeId(flat[clamp(target, 0, flat.length - 1)]?.nodeId ?? null);
     return true;
+  }
+
+  if (input === "h" || input === "l") {
+    if (!treeToggles(input, flat[app.selectedAppIndex()])) return true;
+    input = "z";
   }
 
   const node = app.selectedNode();

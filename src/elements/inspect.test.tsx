@@ -8,6 +8,7 @@ test("inspect a nested button by selector and focus it in the browser", async ()
   await using page = await openPage(site.url("/"));
   await using tui = await startTui("Nested controls");
   await tui.see("[attached] Nested controls");
+  tui.press(" ");
   tui.press("e");
   await tui.see("<body");
   await tui.eval("inspect #save");

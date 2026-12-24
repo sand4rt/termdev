@@ -32,7 +32,7 @@ test("? types into the filter instead of opening help", async () => {
   await using tui = await startTui("Filter Page");
   await tui.see("[attached] Filter Page");
 
-  tui.press("/");
+  tui.press("F");
   await tui.type("a?");
   await tui.see("a?");
   await tui.notSee("toggle sidebar");

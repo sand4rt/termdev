@@ -1,6 +1,6 @@
 import type { KeyEvent } from "@opentui/core";
 import { findNodeById, serializeNodeDeep, clamp } from "../tree.ts";
-import { Rows, classifyTextLine, handleSearchKey, movementTarget } from "../Rows.tsx";
+import { Rows, classifyTextLine, handleSearchKey, movementTarget, treeToggles } from "../Rows.tsx";
 import { serializeBodyOnly } from "./body.ts";
 import type { UseNetTreeResult } from "./requests.ts";
 
@@ -56,6 +56,11 @@ export function handleNetworkKey(key: KeyEvent, input: string, ctx: NetworkKeyCo
       net.setSelectedNetNodeId(flat[next]?.nodeId ?? null);
     }
     return true;
+  }
+
+  if (input === "h" || input === "l") {
+    if (!treeToggles(input, flat[index])) return true;
+    input = "z";
   }
 
   switch (input) {

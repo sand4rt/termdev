@@ -26,7 +26,8 @@ test("inspects React components, follows updates and drops them on navigation", 
   await tui.see("[attached] React Shop");
 
   // Attached after React started: a snapshot, and an explicit way to get live updates.
-  tui.press("t");
+  tui.press(" ");
+  tui.press("r");
   await tui.see("<Cart>");
   await tui.see("Snapshot only");
   tui.press("R");
@@ -38,11 +39,13 @@ test("inspects React components, follows updates and drops them on navigation", 
   await tui.see("items: 1");
 
   // Updates arrive while another panel is visible.
+  tui.press(" ");
   tui.press("n");
   await tui.notSee("items: 1");
   await page.click("#add");
   await page.click("#add");
-  tui.press("t");
+  tui.press(" ");
+  tui.press("r");
   await tui.see("items: 3");
 
   // A new document must not show the old tree or its props.
@@ -54,7 +57,7 @@ test("inspects React components, follows updates and drops them on navigation", 
   // Detaching clears everything bound to the target.
   await page.goto(site.url("/"));
   await tui.see("<Cart>");
-  tui.press("d");
+  await tui.eval("detach");
   await tui.see("Attach to a page to inspect its React components");
   await tui.notSee("<Cart>");
 });

@@ -12,6 +12,7 @@ test("loads a plugin from a file and switches between its panel and the built-in
   await tui.see("[attached] Plugin Page");
   await tui.see("Hello");
 
+  tui.press(" ");
   tui.press("h");
   await tui.see("Hello from a plugin: 0");
   tui.press("+");
@@ -19,6 +20,7 @@ test("loads a plugin from a file and switches between its panel and the built-in
   await tui.see("hello x1");
 
   // Built-in shortcuts and tab cycling still work around it.
+  tui.press(" ");
   tui.press("l");
   await tui.see("[attached] Plugin Page");
   tui.press("[");
@@ -46,6 +48,7 @@ test("a broken plugin is reported without taking down the others", async () => {
   await tui.see("[plugin:throws] activate: boom");
   await tui.see("written for plugin API 99");
 
+  tui.press(" ");
   tui.press("h");
   await tui.see("Hello from a plugin: 0");
 });
@@ -56,6 +59,7 @@ test("a plugin dialog owns the keyboard and hands focus back on Escape", async (
   await using tui = await startTui("Dialog Page", { plugins: [HELLO] });
   await tui.see("[attached] Dialog Page");
 
+  tui.press(" ");
   tui.press("h");
   await tui.see("(focused)");
   tui.press("o");
@@ -76,6 +80,7 @@ test("a plugin dialog owns the keyboard and hands focus back on Escape", async (
   await tui.see("Do you like plugins?");
   tui.press("y");
   await tui.notSee("Do you like plugins?");
+  tui.press(" ");
   tui.press("l");
   await tui.see("[hello] dialog answer: yes");
   await tui.see("[hello] dialog answer: dismissed");

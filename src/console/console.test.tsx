@@ -23,7 +23,7 @@ test("finds a console error by filtering logs", async () => {
   await tui.see("cart rendered with 3 items");
   await tui.selected("cart rendered with 3 items");
 
-  tui.press("/");
+  tui.press("F");
   await tui.type("declined");
   await tui.notSee("cart rendered with 3 items");
   await tui.see("payment declined: card expired");

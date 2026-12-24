@@ -8,7 +8,8 @@ test("watch a page value change after a click, then remove the watch", async () 
   await using page = await openPage(site.url("/"));
   await using tui = await startTui("Empty cart");
   await tui.see("[attached] Empty cart");
-  tui.press("M");
+  tui.press(" ");
+  tui.press("m");
   await tui.see("JSHeapUsedSize");
   await tui.eval("watch document.title");
   await tui.see('document.title = "Empty cart"');

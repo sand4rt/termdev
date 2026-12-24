@@ -1,7 +1,7 @@
 import type { KeyEvent } from "@opentui/core";
 import { clamp } from "../tree.ts";
 import { COLORS } from "../theme.ts";
-import { Rows, movementTarget } from "../Rows.tsx";
+import { Rows, movementTarget, treeToggles } from "../Rows.tsx";
 import { SidePaneView, type SideTab, type Styles } from "./StylesPane.tsx";
 import { classifyDomLine, highlightElementsLine, parseDomLineId, type DomApi, type UseDomTreeResult } from "./dom.ts";
 
@@ -110,6 +110,11 @@ export function handleElementsKey(key: KeyEvent, input: string, ctx: ElementsKey
       dom.setSelectedDomNodeId(flat[clamp(target, 0, flat.length - 1)]?.nodeId ?? null);
     }
     return true;
+  }
+
+  if (input === "h" || input === "l") {
+    if (!treeToggles(input, flat[dom.selectedDomIndex()])) return true;
+    input = "z";
   }
 
   if (input === "z" || key.name === "return") {

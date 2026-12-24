@@ -90708,7 +90708,7 @@ function matchCombo(combo, key) {
 }
 var DEFAULT_KEYBINDS = {
   leader: "space",
-  toggleSidebar: "<leader>e",
+  toggleSidebar: "<leader>t",
   cycleSidebar: "<leader>s",
   focusLeft: "ctrl+h",
   focusRight: "ctrl+l"
@@ -91443,9 +91443,9 @@ function hintKey(k) {
     return _el$4;
   })();
 }
-var HELP_SECTIONS = [["General", [["ctrl+h / ctrl+l", "focus left / right pane"], ["<leader>e", "toggle sidebar"], ["r", "refresh targets"], [":", "commands / JS"], ["Space f", "find"], ["gg/G", "first/last"], ["gd", "source"], ["d", "detach"], ["p", "ping"], ["q / esc", "quit"]]], ["Targets", [["j/k \u2191\u2193", "select"], ["enter", "attach"]]]];
+var HELP_SECTIONS = [["General", [["ctrl+h / ctrl+l", "focus left / right pane"], ["<leader>t", "toggle sidebar"], ["r", "refresh targets"], [":", "commands / JS"], ["Space f", "find"], ["gg/G", "first/last"], ["gd", "source"], ["/ n N", "search, next, previous"], ["h / l", "collapse / expand"], ["V", "visual selection"], ["yy dd cc", "copy, delete, change"], [".", "repeat change"], [":detach", "detach"], ["p", "ping"], ["q / esc", "quit"]]], ["Targets", [["j/k \u2191\u2193", "select"], ["enter", "attach"]]]];
 function HelpDialog(props) {
-  const sections = () => [...HELP_SECTIONS, ["Panels", [...props.panels, ["[ ]", "previous / next tab"]]], ...props.hints.length ? [["This panel", props.hints.map((h) => {
+  const sections = () => [...HELP_SECTIONS, ["Panels", [...props.panels, ["gT gt", "previous / next tab"]]], ...props.hints.length ? [["This panel", props.hints.map((h) => {
     const [k, ...rest] = h.split(" ");
     return [k ?? "", rest.join(" ")];
   })]] : []];
@@ -91541,6 +91541,9 @@ function handleSearchKey(key, input, setOpen, setQuery) {
   else if (key.ctrl && input === "u")
     setQuery("");
   return true;
+}
+function treeToggles(input, line) {
+  return input === "l" ? !!line?.expandable && !line.expanded : !!line?.expanded;
 }
 function movementTarget(key, input, index, page) {
   if (input === "gg")
@@ -92354,8 +92357,14 @@ function handleConsoleKey(key, input, ctx) {
     }
     return true;
   }
+  if (input === "h" || input === "l") {
+    if (!treeToggles(input, flat[index]))
+      return true;
+    input = "z";
+  }
   switch (input) {
     case "z":
+      logs.setFollowTail(false);
       logs.toggleExpandSelected(ctx.getProperties);
       return true;
     case "Z":
@@ -93016,6 +93025,11 @@ function handleNetworkKey(key, input, ctx) {
       net.setSelectedNetNodeId(flat[next]?.nodeId ?? null);
     }
     return true;
+  }
+  if (input === "h" || input === "l") {
+    if (!treeToggles(input, flat[index]))
+      return true;
+    input = "z";
   }
   switch (input) {
     case "z":
@@ -94854,6 +94868,11 @@ function handleElementsKey(key, input, ctx) {
     }
     return true;
   }
+  if (input === "h" || input === "l") {
+    if (!treeToggles(input, flat[dom.selectedDomIndex()]))
+      return true;
+    input = "z";
+  }
   if (input === "z" || key.name === "return") {
     dom.toggleDomExpandSelected(ctx.api);
     return true;
@@ -96327,6 +96346,11 @@ function handleApplicationKey(key, input, ctx) {
       app.setSelectedAppNodeId(flat[clamp(target, 0, flat.length - 1)]?.nodeId ?? null);
     return true;
   }
+  if (input === "h" || input === "l") {
+    if (!treeToggles(input, flat[app.selectedAppIndex()]))
+      return true;
+    input = "z";
+  }
   const node = app.selectedNode();
   if (key.name === "return" && node?.activate) {
     const run = node.activate;
@@ -96842,7 +96866,7 @@ function createTreePanel(opts, register, copy) {
 
 // src/plugins/workbench.ts
 var TARGETS_SIDEBAR = "targets";
-var RESERVED_KEYS = new Set([..."qr:dp?[]jkzZycfx/R"]);
+var RESERVED_KEYS = new Set([..."fcbdts"]);
 function createWorkbench(deps) {
   const [panels, setPanels] = createSignal([]);
   const [activePanelId, setActivePanelId] = createSignal(null);
@@ -96873,7 +96897,8 @@ function createWorkbench(deps) {
     if (panels().some((p) => p.id === id))
       throw new Error(`panel ${id} is already registered`);
     let key = opts.key;
-    if (key && (RESERVED_KEYS.has(key) || panels().some((p) => p.key === key))) {
+    const taken = key?.toLowerCase();
+    if (taken && (RESERVED_KEYS.has(taken) || panels().some((p) => p.key?.toLowerCase() === taken))) {
       deps.log(`[plugin:${pluginId}] panel key "${key}" is taken; use [ ] to reach ${opts.title}`);
       key = undefined;
     }
@@ -97324,6 +97349,7 @@ function App(props) {
       setFocus("main");
     }])),
     help: () => setHelpOpen(true),
+    detach: () => handleDetach(),
     clear: logs.clearLogs,
     eval: (expr) => runEval(getClient(), expr, logs),
     ...activePanel()?.commands
@@ -97347,7 +97373,7 @@ function App(props) {
         })
       })))].filter((item) => fuzzy(item.label, query)).slice(0, 50);
     }
-    if (q.includes(" "))
+    if (q.includes(" ") || q.startsWith("/"))
       return [];
     return ["find", ...Object.keys(commands())].filter((name) => fuzzy(name, q)).sort((a, b) => Number(b.startsWith(q)) - Number(a.startsWith(q))).map((label) => ({
       label,
@@ -97374,9 +97400,34 @@ function App(props) {
     }
   }
   let pending = "";
+  let lastSearch = "";
+  let lastChange;
+  let visual = null;
   const panelKey = (key, input) => {
     const p = activePanel();
-    return p?.onKey ? wb.guard(p.pluginId, "onKey", () => p.onKey(key, input), false) : false;
+    const handled = p?.onKey ? wb.guard(p.pluginId, "onKey", () => p.onKey(key, input), false) : false;
+    if (handled && (key.ctrl && (input === "a" || input === "x") || !key.ctrl && (input === "x" || input === "t")))
+      lastChange = () => panelKey(key, input);
+    return handled;
+  };
+  function search(query, direction) {
+    const p = activePanel();
+    const items = p?.items?.() ?? [];
+    const q = query.toLowerCase();
+    const from = p?.itemIndex?.() ?? -1;
+    for (let step = 1;step <= items.length; step++) {
+      const i = ((from + step * direction) % items.length + items.length) % items.length;
+      if (items[i].label.toLowerCase().includes(q))
+        return jump(() => items[i].select());
+    }
+    report(`Pattern not found: ${query}`);
+  }
+  const panelHints = () => wb.panels().filter((p) => p.key).map((p) => `${p.key.toLowerCase()} ${p.title}`);
+  const popup = (prefix) => report((prefix === "g" ? ["g first", "t next tab", "T previous tab", "d source"] : ["f find", "c command", "b breakpoint", "d debug", "t sidebar", "s cycle sidebar", ...panelHints()]).join("  "));
+  const showVisual = () => {
+    const i = activePanel()?.itemIndex?.() ?? 0;
+    if (visual != null)
+      report(`-- VISUAL -- ${Math.abs(i - visual) + 1} lines`);
   };
   const handleDialogKey = (dialog, key, input) => {
     if (key.name === "escape")
@@ -97443,7 +97494,12 @@ function App(props) {
         }
         setEvalText("");
         setEvalOpen(false);
-        if (expr.trim())
+        if (expr.startsWith("/")) {
+          if (expr.length > 1)
+            lastSearch = expr.slice(1);
+          if (lastSearch)
+            search(lastSearch, 1);
+        } else if (expr.trim())
           execute(expr);
       }
       return;
@@ -97472,14 +97528,28 @@ function App(props) {
       }
       if (/^'[a-z]$/.test(sequence))
         return jump(marks.get(input));
+      if (sequence === "gt" || sequence === "gT")
+        return jump(() => wb.cyclePanel(sequence === "gt" ? 1 : -1));
+      if (sequence === "yy" || sequence === "dd") {
+        panelKey(key, sequence === "yy" ? "y" : "x");
+        return;
+      }
+      if (sequence === "cc") {
+        panelKey({
+          ...key,
+          name: "return"
+        }, "");
+        return;
+      }
       if (sequence === "gd") {
         execute("source");
         return;
       }
       if (sequence === "gg" || /^\d+[jkG]$/.test(sequence)) {
-        if (focus() === "main")
+        if (focus() === "main") {
           panelKey(key, sequence);
-        else
+          showVisual();
+        } else
           setSelectedIndex(clamp(movementTarget(key, sequence, selectedIndex(), visibleTargetItems()), 0, Math.max(0, targets().length - 1)));
         return;
       }
@@ -97493,9 +97563,30 @@ function App(props) {
       return jump(back.pop(), forward, false);
     if (key.ctrl && input === "i")
       return jump(forward.pop(), back, false);
-    if (!key.ctrl && !key.meta && (input === "g" || input === "m" || input === "'" || /^[1-9]$/.test(input)) && !leaderPending && !wb.panels().some((p) => p.key === input)) {
+    if (!key.ctrl && !key.meta && (input === "g" || input === "m" || input === "'" || /^[1-9]$/.test(input) || focus() === "main" && visual == null && /^[ydc]$/.test(input)) && !leaderPending) {
       pending = input;
-      report(input);
+      if (input === "g")
+        popup("g");
+      else
+        report(input);
+      return;
+    }
+    if (visual != null && focus() === "main") {
+      if (key.name === "escape" || input === "V") {
+        visual = null;
+        return;
+      }
+      if (input === "y") {
+        const p = activePanel();
+        const i = p?.itemIndex?.() ?? visual;
+        const labels = (p?.items?.() ?? []).slice(Math.min(i, visual), Math.max(i, visual) + 1).map((it) => it.label);
+        visual = null;
+        copy(labels.join(`
+`), `${labels.length} lines`);
+        return;
+      }
+      panelKey(key, input);
+      showVisual();
       return;
     }
     if (input === "?") {
@@ -97533,11 +97624,17 @@ function App(props) {
         execute("breakpoint");
       else if (input === "d")
         execute("debug");
+      else {
+        const panel = wb.panels().find((p) => p.key?.toLowerCase() === input);
+        if (panel)
+          jump(() => wb.selectPanel(panel.id));
+      }
       key.preventDefault();
       return;
     }
     if (matchCombo(KEYBINDS.leader, key)) {
       leaderPending = true;
+      popup(" ");
       key.preventDefault();
       return;
     }
@@ -97594,9 +97691,25 @@ function App(props) {
         }
       }
     } else {
-      const shortcut = wb.panels().find((p) => p.key && p.key === input);
-      if (shortcut)
-        return jump(() => wb.selectPanel(shortcut.id));
+      if (input === "/") {
+        prompt("/");
+        key.preventDefault();
+        return;
+      }
+      if (input === "F")
+        return void panelKey(key, "/");
+      if (input === "n" || input === "N") {
+        if (!lastSearch)
+          return report("No previous search");
+        return search(lastSearch, input === "n" ? 1 : -1);
+      }
+      if (input === ".")
+        return lastChange ? lastChange() : report("Nothing to repeat");
+      if (input === "V") {
+        visual = activePanel()?.itemIndex?.() ?? 0;
+        showVisual();
+        return;
+      }
       if (input === "[" || input === "]")
         return jump(() => wb.cyclePanel(input === "]" ? 1 : -1));
       if (panelKey(key, input))
@@ -97844,7 +97957,7 @@ function App(props) {
       get children() {
         return createComponent2(HelpDialog, {
           get panels() {
-            return wb.panels().filter((p) => p.key).map((p) => [p.key, p.title.toLowerCase()]);
+            return wb.panels().filter((p) => p.key).map((p) => [`Space ${p.key.toLowerCase()}`, p.title.toLowerCase()]);
           },
           get hints() {
             return activePanel()?.hints() ?? [];
@@ -98006,4 +98119,4 @@ async function run(argv) {
 var argv = typeof Bun !== "undefined" ? Bun.argv : process.argv;
 await run(argv.slice(2));
 
-//# debugId=5E747E3BF047C47F64756E2164756E21
+//# debugId=0A8B92C31FF8A4BD64756E2164756E21

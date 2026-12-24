@@ -17,15 +17,15 @@ test("ctrl+h and ctrl+l move focus between the sidebar and the main panel", asyn
 
   // Attaching closes the sidebar; reopen it and pick another target.
   tui.press(" ");
-  tui.press("e");
+  tui.press("t");
   await tui.highlight("Focus orders");
   tui.enter();
   await tui.see("[attached] Focus orders");
 
   tui.press(" ");
-  tui.press("e");
+  tui.press("t");
   tui.press("l", { ctrl: true });
-  tui.press("/");
+  tui.press("F");
   await tui.type("focusprobe");
   await tui.see("focusprobe");
 });
@@ -37,7 +37,7 @@ test("tab no longer switches focus", async () => {
   await tui.see("[attached] Tab Page");
 
   tui.press("\t");
-  tui.press("/");
+  tui.press("F");
   await tui.type("stillmain");
   await tui.see("stillmain");
 });

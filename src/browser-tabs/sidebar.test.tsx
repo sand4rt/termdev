@@ -14,7 +14,7 @@ test("can start with the sidebar hidden", async () => {
   await tui.notSee("Unrelated tab");
 
   tui.press(" ");
-  tui.press("e");
+  tui.press("t");
   await tui.see("Unrelated tab");
 });
 

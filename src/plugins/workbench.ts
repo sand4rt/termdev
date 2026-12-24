@@ -31,7 +31,8 @@ type TargetHandler = { pluginId: string; fn: (target: TargetSession) => void | P
 export const TARGETS_SIDEBAR = "targets";
 
 /** Keys the host or the built-in panels use; panel shortcuts may not take them. */
-const RESERVED_KEYS = new Set([..."qr:dp?[]jkzZycfx/R"]);
+/** Keys already used after Space; panels are reached with Space plus their key. */
+const RESERVED_KEYS = new Set([..."fcbdts"]);
 
 export type Workbench = ReturnType<typeof createWorkbench>;
 
@@ -77,7 +78,8 @@ export function createWorkbench(deps: {
     const id = `${pluginId}.${opts.id}`;
     if (panels().some((p) => p.id === id)) throw new Error(`panel ${id} is already registered`);
     let key = opts.key;
-    if (key && (RESERVED_KEYS.has(key) || panels().some((p) => p.key === key))) {
+    const taken = key?.toLowerCase();
+    if (taken && (RESERVED_KEYS.has(taken) || panels().some((p) => p.key?.toLowerCase() === taken))) {
       deps.log(`[plugin:${pluginId}] panel key "${key}" is taken; use [ ] to reach ${opts.title}`);
       key = undefined;
     }

@@ -22,7 +22,7 @@ export default definePlugin({
       id: "components",
       title: "React",
       icon: "⚛",
-      key: "t",
+      key: "r",
       sourceLocation: () => location,
       emptyText: "Attach to a page to inspect its React components",
       hints: ["j/k select", "z expand", "y copy", "R reload page"],

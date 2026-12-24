@@ -11,6 +11,7 @@ test("find a console error from Network and jump back to the selected request", 
   await tui.see("[attached] Order search");
   await page.evaluate(`console.error('missing shipping address'); console.log('render complete'); fetch('/orders').then(r => r.json())`);
   await tui.see("render complete");
+  tui.press(" ");
   tui.press("n");
   await tui.selected("/orders");
   tui.press(" ");
@@ -34,6 +35,7 @@ test("return to a marked log after counted movement and a panel switch", async (
   await tui.selected("step 2");
   await tui.type("ma2j");
   await tui.selected("step 4");
+  tui.press(" ");
   tui.press("n");
   await tui.notSee("step 4");
   await tui.type("'a");

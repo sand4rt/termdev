@@ -1,7 +1,7 @@
 import { TextAttributes, type KeyEvent } from "@opentui/core";
 import { COLORS, ICONS } from "../theme.ts";
 import { findNodeById, serializeNodeDeep, clamp, type LogNode } from "../tree.ts";
-import { Rows, classifyTextLine, handleSearchKey, movementTarget } from "../Rows.tsx";
+import { Rows, classifyTextLine, handleSearchKey, movementTarget, treeToggles } from "../Rows.tsx";
 import type { UseLogTreeResult } from "./logs.ts";
 
 type ConsolePanelProps = {
@@ -73,8 +73,14 @@ export function handleConsoleKey(key: KeyEvent, input: string, ctx: ConsoleKeyCo
     return true;
   }
 
+  if (input === "h" || input === "l") {
+    if (!treeToggles(input, flat[index])) return true;
+    input = "z";
+  }
+
   switch (input) {
     case "z":
+      logs.setFollowTail(false);
       void logs.toggleExpandSelected(ctx.getProperties);
       return true;
     case "Z":

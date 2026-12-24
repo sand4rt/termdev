@@ -14,6 +14,7 @@ test("narrow the request list to failed POSTs and clear the filter without losin
   await using page = await openPage(site.url("/"));
   await using tui = await startTui("Filter requests");
   await tui.see("[attached] Filter requests");
+  tui.press(" ");
   tui.press("n");
   await page.evaluate(`Promise.all([fetch('/api/invalid',{method:'POST'}),fetch('/api/ok',{method:'POST'}),fetch('/api/missing')]).then(() => true)`);
   await tui.see("/api/invalid 422");
@@ -38,6 +39,7 @@ test("copy the selected request as cURL with an apostrophe in the body", async (
   await using tui = await startTui("Copy request");
   await tui.see("[attached] Copy request");
   await page.evaluate(`fetch('/notes', {method:'POST', body:"it's ready"}).then(r=>r.text())`);
+  tui.press(" ");
   tui.press("n");
   await tui.selected("/notes 200");
 
@@ -81,10 +83,11 @@ test("reads why a request failed", async () => {
   await tui.see("[attached] Checkout");
 
   await page.click("#submit");
+  tui.press(" ");
   tui.press("n");
   await tui.see("/api/checkout");
 
-  tui.press("/");
+  tui.press("F");
   await tui.type("api/checkout");
   tui.enter();
 

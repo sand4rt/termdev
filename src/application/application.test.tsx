@@ -19,6 +19,7 @@ test("shows the Application sidebar sections", async () => {
   await using tui = await startTui("sections-test");
   await tui.see("[attached] sections-test");
 
+  tui.press(" ");
   tui.press("a");
   for (const section of [
     "Manifest",
@@ -56,6 +57,7 @@ test("reads a JSON value from local storage", async () => {
   await using tui = await startTui("prefs-test");
   await tui.see("[attached] prefs-test");
 
+  tui.press(" ");
   tui.press("a");
   await tui.see('prefs = {"theme":"dark"}');
   await tui.highlight('prefs = {"theme":"dark"}');
@@ -69,6 +71,7 @@ test("picks up local storage changes while open", async () => {
   await using tui = await startTui("live-test");
   await tui.see("[attached] live-test");
 
+  tui.press(" ");
   tui.press("a");
   await tui.see("(empty)");
 
@@ -83,6 +86,7 @@ test("editing one preference updates the page and leaves the other keys alone", 
   await using page = await openPage(site.url("/"));
   await using tui = await startTui("Edit preferences");
   await tui.see("[attached] Edit preferences");
+  tui.press(" ");
   tui.press("a");
   await tui.see("theme = dark");
   await tui.highlight("theme = dark");
@@ -100,6 +104,7 @@ test("deletes a session storage item", async () => {
   await using tui = await startTui("session-test");
   await tui.see("[attached] session-test");
 
+  tui.press(" ");
   tui.press("a");
   await tui.see("draft = hello");
   await tui.highlight("draft = hello");
@@ -115,6 +120,7 @@ test("inspects and deletes a cookie", async () => {
   await using tui = await startTui("cookie-test");
   await tui.see("[attached] cookie-test");
 
+  tui.press(" ");
   tui.press("a");
   await tui.see("e2e_sid = abc123");
   await tui.highlight("e2e_sid = abc123");
@@ -143,6 +149,7 @@ test("browses IndexedDB records", async () => {
   await using tui = await startTui("idb-test");
   await tui.see("[attached] idb-test");
 
+  tui.press(" ");
   tui.press("a");
   await tui.highlight("IndexedDB");
   tui.press("z");
@@ -171,6 +178,7 @@ test("lists Cache Storage entries", async () => {
   await using tui = await startTui("cache-test");
   await tui.see("[attached] cache-test");
 
+  tui.press(" ");
   tui.press("a");
   await tui.highlight("Cache storage");
   tui.press("z");
@@ -188,6 +196,7 @@ test("shows storage usage and clears site data", async () => {
   await using tui = await startTui("usage-test");
   await tui.see("[attached] usage-test");
 
+  tui.press(" ");
   tui.press("a");
   // "Storage" is both a group and a section; the section is the row after "Service workers".
   await tui.highlight("Service workers");
@@ -210,6 +219,7 @@ test("shows the frame tree", async () => {
   await using tui = await startTui("frames-test");
   await tui.see("[attached] frames-test");
 
+  tui.press(" ");
   tui.press("a");
   await tui.see("top");
   await tui.highlight("top");
@@ -229,6 +239,7 @@ test("follows the page to a new site", async () => {
   await using tui = await startTui("nav-test");
   await tui.see("[attached] nav-test");
 
+  tui.press(" ");
   tui.press("a");
   await tui.see("Local storage");
   await page.goto(second.url("/"));
@@ -245,6 +256,7 @@ test("expands a section by clicking it", async () => {
   await using tui = await startTui("click-test");
   await tui.see("[attached] click-test");
 
+  tui.press(" ");
   tui.press("a");
   await tui.see("Cache storage");
   await tui.click("Cache storage");
@@ -257,6 +269,7 @@ test("reports when there is no manifest", async () => {
   await using tui = await startTui("no-pwa-test");
   await tui.see("[attached] no-pwa-test");
 
+  tui.press(" ");
   tui.press("a");
   await tui.highlight("Manifest");
   tui.press("z");
@@ -273,6 +286,7 @@ test("reads the web app manifest", async () => {
   await using tui = await startTui("pwa-test");
   await tui.see("[attached] pwa-test");
 
+  tui.press(" ");
   tui.press("a");
   await tui.highlight("Manifest");
   tui.press("z");

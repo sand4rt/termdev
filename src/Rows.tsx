@@ -98,13 +98,18 @@ export function hintKey(k: string) {
 const HELP_SECTIONS: [string, [string, string][]][] = [
   ["General", [
     ["ctrl+h / ctrl+l", "focus left / right pane"],
-    ["<leader>e", "toggle sidebar"],
+    ["<leader>t", "toggle sidebar"],
     ["r", "refresh targets"],
     [":", "commands / JS"],
     ["Space f", "find"],
     ["gg/G", "first/last"],
     ["gd", "source"],
-    ["d", "detach"],
+    ["/ n N", "search, next, previous"],
+    ["h / l", "collapse / expand"],
+    ["V", "visual selection"],
+    ["yy dd cc", "copy, delete, change"],
+    [".", "repeat change"],
+    [":detach", "detach"],
     ["p", "ping"],
     ["q / esc", "quit"],
   ]],
@@ -118,7 +123,7 @@ const HELP_SECTIONS: [string, [string, string][]][] = [
 export function HelpDialog(props: { panels: [string, string][]; hints: string[] }) {
   const sections = (): [string, [string, string][]][] => [
     ...HELP_SECTIONS,
-    ["Panels", [...props.panels, ["[ ]", "previous / next tab"]]],
+    ["Panels", [...props.panels, ["gT gt", "previous / next tab"]]],
     ...(props.hints.length
       ? [["This panel", props.hints.map((h) => {
           const [k, ...rest] = h.split(" ");
@@ -182,6 +187,11 @@ export function handleSearchKey(
   if (key.name === "escape" || key.name === "return") setOpen(false);
   else if (key.ctrl && input === "u") setQuery("");
   return true;
+}
+
+/** Vim-style h/l on a tree row: whether it should toggle the row (collapse an open one, expand a closed one). */
+export function treeToggles(input: string, line: FlatLogLine | undefined): boolean {
+  return input === "l" ? !!line?.expandable && !line.expanded : !!line?.expanded;
 }
 
 /** Index to move to for up/down/page keys, or null if the key is not a movement key. */

@@ -97,7 +97,7 @@ programs.webdevtools.siteIcons = map (i: { inherit (i) domains glyph color prior
 ### Keybinds
 
 ```json
-{ "keybinds": { "leader": "space", "toggleSidebar": "<leader>e" } }
+{ "keybinds": { "leader": "space", "toggleSidebar": "<leader>t" } }
 ```
 
 Keys look like `e`, `E` (shift), `ctrl+x`, `alt+e`, `space`. Prefix with `<leader>` to make it a leader sequence. In Home Manager: `programs.webdevtools.keybinds.*`.
@@ -221,12 +221,12 @@ Panel commands are available when that panel is selected:
 
 | Panel | Commands |
 | --- | --- |
-| Logs (`l`) | `:filter text`, `:clear`, `:quickfix`, `:scratch [expression]` |
-| Network (`n`) | `:waterfall`, `:url`, `:curl`, `:response`, `:resend`, `:filter method:post status:>=400 type:fetch domain:example.org duration>100 size>256` (milliseconds and bytes; empty filter resets) |
-| Elements (`e`) | `:inspect selector`, `:focus`, `:scroll`, `:force hover` / `:force reset`, `:edit`. `:box`, `:computed [property]`, `:listeners`, `:accessibility` and `:changes` send details to Logs. |
+| Logs (`Space l`) | `:filter text`, `:clear`, `:quickfix`, `:scratch [expression]` |
+| Network (`Space n`) | `:waterfall`, `:url`, `:curl`, `:response`, `:resend`, `:filter method:post status:>=400 type:fetch domain:example.org duration>100 size>256` (milliseconds and bytes; empty filter resets) |
+| Elements (`Space e`) | `:inspect selector`, `:focus`, `:scroll`, `:force hover` / `:force reset`, `:edit`. `:box`, `:computed [property]`, `:listeners`, `:accessibility` and `:changes` send details to Logs. |
 | Styles (Tab in Elements) | `Ctrl-a`/`Ctrl-x` adjust a numeric value. `u`/`Ctrl-r` undo/redo while inspecting the same element. |
-| Application (`a`) | `:set value` updates a selected local/session storage key. |
-| Performance (`M`) | Live metrics and 30-sample charts. `:watch document.title` adds a live expression; `:unwatch [expression]` removes one or all. Sampling runs while visible. |
+| Application (`Space a`) | `:set value` updates a selected local/session storage key. |
+| Performance (`Space m`) | Live metrics and 30-sample charts. `:watch document.title` adds a live expression; `:unwatch [expression]` removes one or all. Sampling runs while visible. |
 
 ### Neovim bridge
 
@@ -248,7 +248,7 @@ Close without saving to cancel. `:curl` includes the request body and selected c
 ### Focus
 
 - `Ctrl-h` / `Ctrl-l`: focus the sidebar / main panel
-- `Space e` (`<leader>e`): show/hide the Targets sidebar
+- `Space t` (`<leader>t`): show/hide the Targets sidebar
 
 ### Targets (left)
 
@@ -257,13 +257,21 @@ Close without saving to cancel. `:curl` includes the request body and selected c
 
 ### Right panel tabs
 
-- `l`: switch to **Logs**
-- `n`: switch to **Network**
-- `[` / `]`: switch tab
+- `Space l` / `Space n` / `Space e` / `Space a` / `Space m`: Logs, Network, Elements, Application, Performance
+- `gt` / `gT` or `]` / `[`: next / previous tab
+- Pressing `Space` or `g` lists what can follow
+
+### Vim
+
+- `/text` Enter: jump to the next row containing text; `n` / `N`: next / previous match
+- `h` / `l`: collapse / expand the selected row
+- `V`: visual selection; move with `j`/`k`/counts, `y` copies the rows, `Esc` cancels
+- `yy`: copy, `dd`: delete (storage items, CSS declarations), `cc`: change (CSS declarations)
+- `.`: repeat the last change (`Ctrl-a`/`Ctrl-x`, `t`, `x`, `dd`)
 
 ### Logs / Network filter
 
-- `/`: search/filter logs or network requests by substring (like Chrome DevTools)
+- `F`: filter logs or network requests by substring (like Chrome DevTools)
 - `Esc` / `Enter`: close search
 - `Ctrl+U`: clear query
 
@@ -275,11 +283,11 @@ Close without saving to cancel. `:curl` includes the request body and selected c
 
 - `j/k` or `↑/↓`: move selection
 - `PgUp/PgDn`: page up/down; `Ctrl+U/Ctrl+D`: half-page up/down
-- `y`: copy selected line to clipboard
-- `z`: expand/collapse selected node (expand Response Body to view formatted JSON)
+- `yy`: copy selected line to clipboard
+- `z` or `h`/`l`: expand/collapse selected node (expand Response Body to view formatted JSON)
 - `Z`: collapse the current region (closest expanded parent)
 - `f`: follow tail (manually enable auto-scroll to latest entries)
-- `c`: clear logs (in Logs tab) or clear network requests (in Network tab)
+- `:clear`: clear logs
 
 **Note**: New network requests are added to the list without automatically moving the cursor. Press `f` to enable auto-follow if you want to track new requests automatically.
 
